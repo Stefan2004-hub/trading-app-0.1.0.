@@ -17,6 +17,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -94,7 +95,8 @@ class HistoricalDataServiceImplTest {
         LocalDate expectedStart = latestExisting.plusDays(1);
 
         when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
-        when(assetHistoricDataRepository.findLatestDayDateByAssetId(btcAsset.getId())).thenReturn(latestExisting);
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate))
+            .thenReturn(latestExisting);
         when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), expectedStart, syncEndDate)).thenReturn(Set.of());
         when(coinGeckoClient.fetchDailyQuotes("bitcoin", expectedStart, syncEndDate)).thenReturn(List.of(
             new CoinGeckoClient.CoinGeckoDailyQuote(
@@ -127,7 +129,8 @@ class HistoricalDataServiceImplTest {
         LocalDate syncEndDate = todayUtc.minusDays(1);
 
         when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
-        when(assetHistoricDataRepository.findLatestDayDateByAssetId(btcAsset.getId())).thenReturn(syncEndDate.minusDays(1));
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate))
+            .thenReturn(syncEndDate.minusDays(1));
         when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), syncEndDate, syncEndDate)).thenReturn(Set.of());
         when(coinGeckoClient.fetchDailyQuotes("bitcoin", syncEndDate, syncEndDate))
             .thenThrow(new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "CoinGecko rate limit reached."));
@@ -146,7 +149,8 @@ class HistoricalDataServiceImplTest {
         LocalDate syncEndDate = todayUtc.minusDays(1);
 
         when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
-        when(assetHistoricDataRepository.findLatestDayDateByAssetId(btcAsset.getId())).thenReturn(syncEndDate.minusDays(1));
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate))
+            .thenReturn(syncEndDate.minusDays(1));
         when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), syncEndDate, syncEndDate)).thenReturn(Set.of());
         when(coinGeckoClient.fetchDailyQuotes(eq("bitcoin"), eq(syncEndDate), eq(syncEndDate)))
             .thenThrow(new ResponseStatusException(HttpStatus.BAD_GATEWAY, "upstream failed"));
@@ -182,6 +186,98 @@ class HistoricalDataServiceImplTest {
     }
 
     @Test
+    void firstRefreshRequestsSixtyCompletedDailyCloses() {
+        LocalDate syncEndDate = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        LocalDate expectedStart = syncEndDate.minusDays(59);
+        when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
+        when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), expectedStart, syncEndDate))
+            .thenReturn(Set.of());
+        when(coinGeckoClient.fetchDailyQuotes("bitcoin", expectedStart, syncEndDate)).thenReturn(List.of());
+
+        historicalDataService.syncIncremental(userId, null);
+
+        verify(coinGeckoClient).fetchDailyQuotes("bitcoin", expectedStart, syncEndDate);
+    }
+
+    @Test
+    void firstRefreshSavesAvailableHistoryWhenProviderReturnsFewerThanSixtyDays() {
+        LocalDate syncEndDate = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        LocalDate expectedStart = syncEndDate.minusDays(59);
+        when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
+        when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), expectedStart, syncEndDate))
+            .thenReturn(Set.of());
+        when(coinGeckoClient.fetchDailyQuotes("bitcoin", expectedStart, syncEndDate)).thenReturn(List.of(
+            new CoinGeckoClient.CoinGeckoDailyQuote(expectedStart, new java.math.BigDecimal("100"), new java.math.BigDecimal("90"), new java.math.BigDecimal("95")),
+            new CoinGeckoClient.CoinGeckoDailyQuote(expectedStart.plusDays(1), new java.math.BigDecimal("101"), new java.math.BigDecimal("91"), new java.math.BigDecimal("96")),
+            new CoinGeckoClient.CoinGeckoDailyQuote(expectedStart.plusDays(2), new java.math.BigDecimal("102"), new java.math.BigDecimal("92"), new java.math.BigDecimal("97"))
+        ));
+
+        HistoricalDataSyncResponse response = historicalDataService.syncIncremental(userId, null);
+
+        assertEquals(3, response.rowsInserted());
+        ArgumentCaptor<List<AssetHistoricData>> rowsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(assetHistoricDataRepository).saveAll(rowsCaptor.capture());
+        assertEquals(3, rowsCaptor.getValue().size());
+    }
+
+    @Test
+    void firstRefreshExcludesCurrentDayProviderPoint() {
+        LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
+        LocalDate syncEndDate = todayUtc.minusDays(1);
+        LocalDate expectedStart = syncEndDate.minusDays(59);
+        when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
+        when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), expectedStart, syncEndDate))
+            .thenReturn(Set.of());
+        when(coinGeckoClient.fetchDailyQuotes("bitcoin", expectedStart, syncEndDate)).thenReturn(List.of(
+            new CoinGeckoClient.CoinGeckoDailyQuote(syncEndDate, new java.math.BigDecimal("100"), new java.math.BigDecimal("90"), new java.math.BigDecimal("95")),
+            new CoinGeckoClient.CoinGeckoDailyQuote(todayUtc, new java.math.BigDecimal("110"), new java.math.BigDecimal("100"), new java.math.BigDecimal("105"))
+        ));
+
+        historicalDataService.syncIncremental(userId, null);
+
+        ArgumentCaptor<List<AssetHistoricData>> rowsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(assetHistoricDataRepository).saveAll(rowsCaptor.capture());
+        assertEquals(1, rowsCaptor.getValue().size());
+        assertEquals(syncEndDate, rowsCaptor.getValue().get(0).getDayDate());
+    }
+
+    @Test
+    void syncIncrementalRequestsMissingYesterdayWhenStoredCurrentDayRowExists() {
+        LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
+        LocalDate syncEndDate = todayUtc.minusDays(1);
+        LocalDate lastEligibleStoredDate = syncEndDate.minusDays(2);
+        LocalDate expectedStart = syncEndDate.minusDays(1);
+
+        when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate))
+            .thenReturn(lastEligibleStoredDate);
+        when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), expectedStart, syncEndDate))
+            .thenReturn(Set.of());
+        when(coinGeckoClient.fetchDailyQuotes("bitcoin", expectedStart, syncEndDate)).thenReturn(List.of());
+
+        historicalDataService.syncIncremental(userId, null);
+
+        verify(assetHistoricDataRepository).findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate);
+        verify(coinGeckoClient).fetchDailyQuotes("bitcoin", expectedStart, syncEndDate);
+    }
+
+    @Test
+    void syncCutoffDateUsesUtcAroundMidnight() {
+        assertEquals(
+            LocalDate.of(2026, 11, 29),
+            HistoricalDataServiceImpl.syncCutoffDateUtc(Instant.parse("2026-11-30T23:30:00Z"))
+        );
+        assertEquals(
+            LocalDate.of(2026, 11, 30),
+            HistoricalDataServiceImpl.syncCutoffDateUtc(Instant.parse("2026-12-01T00:30:00Z"))
+        );
+        assertEquals(
+            LocalDate.of(2026, 11, 29),
+            HistoricalDataServiceImpl.syncCutoffDateUtc(Instant.parse("2026-11-30T22:30:00Z"))
+        );
+    }
+
+    @Test
     void syncIncrementalSkipsExistingRowsAndStillInsertsNewRows() {
         LocalDate syncEndDate = LocalDate.now(ZoneOffset.UTC).minusDays(1);
         LocalDate startDate = syncEndDate.minusDays(1);
@@ -189,7 +285,8 @@ class HistoricalDataServiceImplTest {
         LocalDate newDate = syncEndDate;
 
         when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
-        when(assetHistoricDataRepository.findLatestDayDateByAssetId(btcAsset.getId())).thenReturn(startDate.minusDays(1));
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate))
+            .thenReturn(startDate.minusDays(1));
         when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), startDate, syncEndDate)).thenReturn(Set.of(existingDate));
         when(coinGeckoClient.fetchDailyQuotes("bitcoin", startDate, syncEndDate)).thenReturn(List.of(
             new CoinGeckoClient.CoinGeckoDailyQuote(existingDate, new java.math.BigDecimal("100"), new java.math.BigDecimal("90"), new java.math.BigDecimal("95")),
@@ -221,7 +318,8 @@ class HistoricalDataServiceImplTest {
         LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
         LocalDate syncEndDate = todayUtc.minusDays(1);
         when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset, secondAsset));
-        when(assetHistoricDataRepository.findLatestDayDateByAssetId(any())).thenReturn(syncEndDate.minusDays(1));
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(any(), eq(syncEndDate)))
+            .thenReturn(syncEndDate.minusDays(1));
         when(assetHistoricDataRepository.findExistingDayDates(any(), eq(syncEndDate), eq(syncEndDate))).thenReturn(Set.of());
         when(coinGeckoClient.fetchDailyQuotes(any(), any(), any())).thenReturn(List.of());
 
@@ -237,7 +335,8 @@ class HistoricalDataServiceImplTest {
         LocalDate syncEndDate = todayUtc.minusDays(1);
         LocalDate latestExisting = syncEndDate.minusDays(1);
         when(assetRepository.findById(btcAsset.getId())).thenReturn(Optional.of(btcAsset));
-        when(assetHistoricDataRepository.findLatestDayDateByAssetId(btcAsset.getId())).thenReturn(latestExisting);
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate))
+            .thenReturn(latestExisting);
         when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), syncEndDate, syncEndDate)).thenReturn(Set.of());
         when(coinGeckoClient.fetchDailyQuotes("bitcoin", syncEndDate, syncEndDate)).thenReturn(List.of());
 
@@ -286,7 +385,8 @@ class HistoricalDataServiceImplTest {
         LocalDate syncEndDate = todayUtc.minusDays(1);
 
         when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
-        when(assetHistoricDataRepository.findLatestDayDateByAssetId(btcAsset.getId())).thenReturn(syncEndDate);
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate))
+            .thenReturn(syncEndDate);
 
         HistoricalDataSyncResponse response = historicalDataService.syncIncremental(userId, null);
 

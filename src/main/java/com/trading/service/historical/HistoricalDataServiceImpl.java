@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -34,7 +35,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class HistoricalDataServiceImpl implements HistoricalDataService {
 
     private static final Logger log = LoggerFactory.getLogger(HistoricalDataServiceImpl.class);
-    private static final int DEFAULT_LOOKBACK_DAYS = 30;
+    private static final int INITIAL_LOOKBACK_DAYS = 60;
+    private static final int RESET_LOOKBACK_DAYS = 30;
     private static final long EXTREME_THROTTLE_DELAY_MS = 60000L;
 
     private final AssetRepository assetRepository;
@@ -188,7 +190,7 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         int rowsInserted = 0;
         int skippedExistingRecords = 0;
         List<SkippedAssetSyncItem> skippedAssets = new ArrayList<>();
-        LocalDate resetStartDate = syncCutoffDateUtc().minusDays(DEFAULT_LOOKBACK_DAYS - 1L);
+        LocalDate resetStartDate = syncCutoffDateUtc().minusDays(RESET_LOOKBACK_DAYS - 1L);
         for (int i = 0; i < assets.size(); i++) {
             Asset asset = assets.get(i);
             AssetSyncResult result = syncAsset(asset, resetStartDate);
@@ -218,7 +220,10 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         }
 
         LocalDate syncEndDate = syncCutoffDateUtc();
-        LocalDate latestExistingDate = assetHistoricDataRepository.findLatestDayDateByAssetId(asset.getId());
+        LocalDate latestExistingDate = assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(
+            asset.getId(),
+            syncEndDate
+        );
 
         LocalDate startDate;
         if (forcedStartDate != null) {
@@ -226,7 +231,7 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         } else if (latestExistingDate != null) {
             startDate = latestExistingDate.plusDays(1);
         } else {
-            startDate = syncEndDate.minusDays(DEFAULT_LOOKBACK_DAYS - 1L);
+            startDate = syncEndDate.minusDays(INITIAL_LOOKBACK_DAYS - 1L);
         }
 
         if (startDate.isAfter(syncEndDate)) {
@@ -271,7 +276,11 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
     }
 
     private LocalDate syncCutoffDateUtc() {
-        return LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        return syncCutoffDateUtc(Instant.now());
+    }
+
+    static LocalDate syncCutoffDateUtc(Instant now) {
+        return LocalDate.ofInstant(now, ZoneOffset.UTC).minusDays(1);
     }
 
     private boolean sleepExtremeThrottle(String assetSymbol) {

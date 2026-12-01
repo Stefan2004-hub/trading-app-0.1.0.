@@ -22,8 +22,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -33,6 +36,8 @@ import java.util.UUID;
 public class MarketAlertServiceImpl implements MarketAlertService {
 
     private static final int FIXED_WINDOW_DAYS = 14;
+    private static final int RSI_PERIOD = 14;
+    private static final int MIN_RSI_CLOSES = RSI_PERIOD + 1;
     private static final int MIN_DYNAMIC_INTERVAL_DAYS = 10;
     private static final String SUMMARY_CACHE_NAME = "marketTechnicalSummary";
     private static final String SUMMARY_CACHE_KEY = "GLOBAL";
@@ -107,22 +112,27 @@ public class MarketAlertServiceImpl implements MarketAlertService {
         int alertsCreated = 0;
         int fixedAlertsCreated = 0;
         int dynamicAlertsCreated = 0;
-        List<MarketSnapshotDTO> snapshots = new java.util.ArrayList<>();
+        List<MarketSnapshotDTO> snapshots = new ArrayList<>();
+
+        LocalDate cutoffDate = cutoffDateUtc();
 
         for (Asset asset : allAssets) {
             // Source of truth for RSI/Stochastic is persisted DB history, never frontend-calculated data.
-            List<AssetHistoricData> rows = assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(asset.getId());
-            if (rows.size() < FIXED_WINDOW_DAYS) {
+            List<AssetHistoricData> rows = assetHistoricDataRepository
+                .findAllByAsset_IdOrderByDayDateAsc(asset.getId())
+                .stream()
+                .filter(row -> !row.getDayDate().isAfter(cutoffDate))
+                .toList();
+            if (rows.size() < MIN_RSI_CLOSES) {
                 continue;
             }
 
             List<AssetHistoricData> lastWindow = rows.subList(rows.size() - FIXED_WINDOW_DAYS, rows.size());
-            BigDecimal rsi = calculateRSI(FIXED_WINDOW_DAYS, lastWindow);
+            List<BigDecimal> rsiSeries = calculateWilderRsiSeries(RSI_PERIOD, rows);
+            BigDecimal rsi = rsiSeries.get(rsiSeries.size() - 1);
+            BigDecimal previousRsi = rsiSeries.size() > 1 ? rsiSeries.get(rsiSeries.size() - 2) : null;
             BigDecimal stochastic = calculateStochastic(FIXED_WINDOW_DAYS, lastWindow);
             LocalDate triggerDate = rows.get(rows.size() - 1).getDayDate();
-            BigDecimal previousRsi = rows.size() > FIXED_WINDOW_DAYS
-                ? calculateRSI(FIXED_WINDOW_DAYS, rows.subList(rows.size() - FIXED_WINDOW_DAYS - 1, rows.size() - 1))
-                : rsi;
             snapshots.add(new MarketSnapshotDTO(
                 asset.getName(),
                 asset.getSymbol(),
@@ -238,7 +248,7 @@ public class MarketAlertServiceImpl implements MarketAlertService {
         return true;
     }
 
-    private static MarketAlertType resolveSignalType(BigDecimal rsi, BigDecimal stochastic) {
+    static MarketAlertType resolveSignalType(BigDecimal rsi, BigDecimal stochastic) {
         if (rsi.compareTo(new BigDecimal("30")) < 0 && stochastic.compareTo(new BigDecimal("20")) < 0) {
             return MarketAlertType.BUY;
         }
@@ -249,6 +259,9 @@ public class MarketAlertServiceImpl implements MarketAlertService {
     }
 
     private static String resolveMomentum(BigDecimal currentRsi, BigDecimal previousRsi) {
+        if (previousRsi == null) {
+            return null;
+        }
         int comparison = currentRsi.compareTo(previousRsi);
         if (comparison > 0) {
             return "UP";
@@ -285,17 +298,18 @@ public class MarketAlertServiceImpl implements MarketAlertService {
             .multiply(HUNDRED, MC);
     }
 
-    static BigDecimal calculateRSI(int days, List<AssetHistoricData> rows) {
-        if (rows.size() < days) {
-            throw new IllegalArgumentException("Not enough historical rows for RSI: required " + days);
+    static List<BigDecimal> calculateWilderRsiSeries(int period, List<AssetHistoricData> rows) {
+        if (rows.size() < period + 1) {
+            return List.of();
         }
 
-        List<AssetHistoricData> window = rows.subList(rows.size() - days, rows.size());
+        BigDecimal periodValue = BigDecimal.valueOf(period);
+        BigDecimal smoothingWeight = BigDecimal.valueOf(period - 1L);
         BigDecimal totalGain = ZERO;
         BigDecimal totalLoss = ZERO;
 
-        for (int i = 1; i < window.size(); i++) {
-            BigDecimal change = window.get(i).getClosingPrice().subtract(window.get(i - 1).getClosingPrice(), MC);
+        for (int i = 1; i <= period; i++) {
+            BigDecimal change = rows.get(i).getClosingPrice().subtract(rows.get(i - 1).getClosingPrice(), MC);
             if (change.compareTo(ZERO) > 0) {
                 totalGain = totalGain.add(change, MC);
             } else if (change.compareTo(ZERO) < 0) {
@@ -303,17 +317,33 @@ public class MarketAlertServiceImpl implements MarketAlertService {
             }
         }
 
-        BigDecimal periods = BigDecimal.valueOf(window.size() - 1L);
-        BigDecimal avgGain = totalGain.divide(periods, MC);
-        BigDecimal avgLoss = totalLoss.divide(periods, MC);
+        BigDecimal avgGain = totalGain.divide(periodValue, MC);
+        BigDecimal avgLoss = totalLoss.divide(periodValue, MC);
+        List<BigDecimal> rsiValues = new ArrayList<>();
+        rsiValues.add(rsiFromAverages(avgGain, avgLoss));
 
+        for (int i = period + 1; i < rows.size(); i++) {
+            BigDecimal change = rows.get(i).getClosingPrice().subtract(rows.get(i - 1).getClosingPrice(), MC);
+            BigDecimal gain = change.compareTo(ZERO) > 0 ? change : ZERO;
+            BigDecimal loss = change.compareTo(ZERO) < 0 ? change.abs() : ZERO;
+            avgGain = avgGain.multiply(smoothingWeight, MC).add(gain, MC).divide(periodValue, MC);
+            avgLoss = avgLoss.multiply(smoothingWeight, MC).add(loss, MC).divide(periodValue, MC);
+            rsiValues.add(rsiFromAverages(avgGain, avgLoss));
+        }
+
+        return rsiValues;
+    }
+
+    private static BigDecimal rsiFromAverages(BigDecimal avgGain, BigDecimal avgLoss) {
         if (avgLoss.compareTo(ZERO) == 0) {
             if (avgGain.compareTo(ZERO) == 0) {
-                return ZERO;
+                return new BigDecimal("50");
             }
             return HUNDRED;
         }
-
+        if (avgGain.compareTo(ZERO) == 0) {
+            return ZERO;
+        }
         BigDecimal rs = avgGain.divide(avgLoss, MC);
         return HUNDRED.subtract(HUNDRED.divide(ONE.add(rs, MC), MC), MC);
     }
@@ -337,6 +367,14 @@ public class MarketAlertServiceImpl implements MarketAlertService {
 
     private static BigDecimal scale4(BigDecimal value) {
         return value.setScale(4, RoundingMode.HALF_UP);
+    }
+
+    static LocalDate cutoffDateUtc(Instant now) {
+        return LocalDate.ofInstant(now, ZoneOffset.UTC).minusDays(1);
+    }
+
+    private static LocalDate cutoffDateUtc() {
+        return cutoffDateUtc(Instant.now());
     }
 
     private void storeSummaryInCache(List<MarketSnapshotDTO> snapshots) {
