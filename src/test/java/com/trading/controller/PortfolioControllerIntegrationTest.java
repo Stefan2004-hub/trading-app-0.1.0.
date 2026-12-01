@@ -29,6 +29,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.eq;
@@ -99,6 +100,9 @@ class PortfolioControllerIntegrationTest {
             new BigDecimal("8.75"),
             new BigDecimal("1300"),
             new BigDecimal("6900"),
+            new BigDecimal("10.78125"),
+            Map.of("BTC", new BigDecimal("12.5")),
+            Map.of("Binance", new BigDecimal("12.5")),
             List.of(assetRow())
         );
         when(portfolioService.getSummary(userId)).thenReturn(summary);
@@ -107,7 +111,11 @@ class PortfolioControllerIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.totalInvestedUsd").value(64000))
             .andExpect(jsonPath("$.totalCurrentValueUsd").value(69600))
-            .andExpect(jsonPath("$.assets[0].symbol").value("BTC"));
+            .andExpect(jsonPath("$.totalPnlPercent").value(10.78125))
+            .andExpect(jsonPath("$.totalPnlPercentByAsset.BTC").value(12.5))
+            .andExpect(jsonPath("$.totalPnlPercentByExchange.Binance").value(12.5))
+            .andExpect(jsonPath("$.assets[0].symbol").value("BTC"))
+            .andExpect(jsonPath("$.assets[0].totalPnlPercent").value(12.5));
 
         verify(portfolioService).getSummary(eq(userId));
     }
@@ -123,7 +131,8 @@ class PortfolioControllerIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$[0].symbol").value("BTC"))
             .andExpect(jsonPath("$[0].currentBalance").value(1.2))
-            .andExpect(jsonPath("$[0].unrealizedPnlUsd").value(6000));
+            .andExpect(jsonPath("$[0].unrealizedPnlUsd").value(6000))
+            .andExpect(jsonPath("$[0].totalPnlPercent").value(12.5));
 
         verify(portfolioService).getPerformance(eq(userId));
     }
@@ -182,7 +191,8 @@ class PortfolioControllerIntegrationTest {
             new BigDecimal("6000"),
             new BigDecimal("10.0"),
             new BigDecimal("1500"),
-            new BigDecimal("7500")
+            new BigDecimal("7500"),
+            new BigDecimal("12.5")
         );
     }
 }

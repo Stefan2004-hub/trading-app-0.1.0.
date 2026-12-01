@@ -13,6 +13,7 @@ public record PortfolioAssetPerformanceResponse(
     BigDecimal unrealizedPnlUsd,
     BigDecimal unrealizedPnlPercent,
     BigDecimal realizedPnlUsd,
-    BigDecimal totalPnlUsd
+    BigDecimal totalPnlUsd,
+    BigDecimal totalPnlPercent
 ) {
 }
