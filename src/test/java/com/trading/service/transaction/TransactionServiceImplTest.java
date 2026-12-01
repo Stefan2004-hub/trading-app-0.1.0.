@@ -604,11 +604,13 @@ class TransactionServiceImplTest {
 
         OffsetDateTime toExclusive = OffsetDateTime.parse("2026-02-13T00:00:00Z");
         when(transactionRepository.findOpenTransactions(
-            eq(userId), eq(null), eq(null), eq(toExclusive), eq(Set.of(buyId, sellId)), any(Pageable.class)
+            eq(userId), eq(null), eq(null), eq(toExclusive), eq(Set.of(buyId, sellId)), any(Pageable.class),
+            eq(null)
         )).thenReturn(openTransactionsPage(0, 1, 0));
 
         var page = transactionService.list(
-            userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, toExclusive
+            userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, toExclusive,
+            null
         );
 
         assertEquals(0, page.getTotalElements());
@@ -635,7 +637,7 @@ class TransactionServiceImplTest {
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.MATCHED, 1, null, null, null, null).getContent().get(1);
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.MATCHED, 1, null, null, null, null, null).getContent().get(1);
 
         assertEquals(true, response.matched());
         assertEquals(buyId, response.matchedTransactionId());
@@ -655,12 +657,12 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class), eq(null)))
             .thenReturn(openTransactionsPage(0, 1, 1, buy));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null).getContent().get(0);
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null, null).getContent().get(0);
         assertEquals(false, response.matched());
         assertNull(response.matchedTransactionId());
     }
@@ -681,12 +683,12 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class), eq(null)))
             .thenReturn(openTransactionsPage(0, 1, 1, buy));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null).getContent().get(0);
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null, null).getContent().get(0);
 
         assertEquals(false, response.matched());
         assertNull(response.matchedTransactionId());
@@ -719,7 +721,7 @@ class TransactionServiceImplTest {
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buyCloser, buyFarther));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.MATCHED, 1, null, null, null, null).getContent().get(1);
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.MATCHED, 1, null, null, null, null, null).getContent().get(1);
 
         assertEquals(true, response.matched());
         assertEquals(buyCloserId, response.matchedTransactionId());
@@ -752,7 +754,7 @@ class TransactionServiceImplTest {
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buyNewer, buyOlder));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.MATCHED, 1, null, null, null, null).getContent().get(1);
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.MATCHED, 1, null, null, null, null, null).getContent().get(1);
 
         assertEquals(true, response.matched());
         assertEquals(buyOlderId, response.matchedTransactionId());
@@ -775,12 +777,12 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(otherExchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class), eq(null)))
             .thenReturn(openTransactionsPage(0, 1, 1, buy));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null).getContent().get(0);
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null, null).getContent().get(0);
 
         assertEquals(false, response.matched());
         assertNull(response.matchedTransactionId());
@@ -820,8 +822,8 @@ class TransactionServiceImplTest {
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sellB, buyB, sellA, buyA));
 
-        var page0 = transactionService.list(userId, 0, 20, null, TransactionListView.MATCHED, 1, null, null, null, null);
-        var page1 = transactionService.list(userId, 1, 20, null, TransactionListView.MATCHED, 1, null, null, null, null);
+        var page0 = transactionService.list(userId, 0, 20, null, TransactionListView.MATCHED, 1, null, null, null, null, null);
+        var page1 = transactionService.list(userId, 1, 20, null, TransactionListView.MATCHED, 1, null, null, null, null, null);
 
         assertEquals(4, page0.getTotalElements());
         assertEquals(2, page0.getContent().size());
@@ -855,7 +857,7 @@ class TransactionServiceImplTest {
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
-        var page = transactionService.list(userId, 0, 20, "BTC", TransactionListView.MATCHED, 10, null, null, null, null);
+        var page = transactionService.list(userId, 0, 20, "BTC", TransactionListView.MATCHED, 10, null, null, null, null, null);
 
         assertEquals(2, page.getTotalElements());
         assertEquals(2, page.getContent().size());
@@ -877,12 +879,12 @@ class TransactionServiceImplTest {
         offPageItem.setAsset(asset(assetId, "BTC"));
         offPageItem.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class), eq(null)))
             .thenReturn(openTransactionsPage(1, 1, 5, pageItem));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(pageItem, offPageItem));
 
-        var page = transactionService.list(userId, 1, 1, null, TransactionListView.OPEN, 1, "date", "desc", null, null);
+        var page = transactionService.list(userId, 1, 1, null, TransactionListView.OPEN, 1, "date", "desc", null, null, null);
 
         assertEquals(5, page.getTotalElements());
         assertEquals(1, page.getContent().size());
@@ -909,7 +911,8 @@ class TransactionServiceImplTest {
             eq(OffsetDateTime.parse("2026-01-01T00:00:00+02:00")),
             eq(OffsetDateTime.parse("2026-01-02T00:00:00+02:00")),
             eq(Set.of()),
-            any(Pageable.class)
+            any(Pageable.class),
+            eq(null)
         )).thenReturn(openTransactionsPage(0, 20, 1, included));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(included, excluded));
@@ -924,7 +927,8 @@ class TransactionServiceImplTest {
             null,
             null,
             OffsetDateTime.parse("2026-01-01T00:00:00+02:00"),
-            OffsetDateTime.parse("2026-01-02T00:00:00+02:00")
+            OffsetDateTime.parse("2026-01-02T00:00:00+02:00"),
+            null
         );
 
         assertEquals(1, page.getTotalElements());
@@ -945,7 +949,8 @@ class TransactionServiceImplTest {
                 null,
                 null,
                 OffsetDateTime.parse("2026-01-02T00:00:00Z"),
-                OffsetDateTime.parse("2026-01-01T00:00:00Z")
+                OffsetDateTime.parse("2026-01-01T00:00:00Z"),
+                null
             )
         );
 
@@ -966,16 +971,16 @@ class TransactionServiceImplTest {
         newer.setAsset(asset(assetId, "BTC"));
         newer.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class), eq(null)))
             .thenReturn(openTransactionsPage(0, 20, 2, older, newer));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(newer, older));
 
-        var page = transactionService.list(userId, 0, 20, null, TransactionListView.OPEN, 20, "date", "asc", null, null);
+        var page = transactionService.list(userId, 0, 20, null, TransactionListView.OPEN, 20, "date", "asc", null, null, null);
 
         assertEquals(List.of(older.getId(), newer.getId()), page.getContent().stream().map(TransactionResponse::id).toList());
         ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
-        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), pageableCaptor.capture());
+        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), pageableCaptor.capture(), eq(null));
         assertEquals(Sort.Direction.ASC, pageableCaptor.getValue().getSort().getOrderFor("transactionDate").getDirection());
     }
 
@@ -993,16 +998,16 @@ class TransactionServiceImplTest {
         older.setAsset(asset(assetId, "BTC"));
         older.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class), eq(null)))
             .thenReturn(openTransactionsPage(0, 20, 2, newer, older));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(newer, older));
 
-        var page = transactionService.list(userId, 0, 20, null, TransactionListView.OPEN, 20, "date", "desc", null, null);
+        var page = transactionService.list(userId, 0, 20, null, TransactionListView.OPEN, 20, "date", "desc", null, null, null);
 
         assertEquals(List.of(newer.getId(), older.getId()), page.getContent().stream().map(TransactionResponse::id).toList());
         ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
-        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), pageableCaptor.capture());
+        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), pageableCaptor.capture(), eq(null));
         assertEquals(Sort.Direction.DESC, pageableCaptor.getValue().getSort().getOrderFor("transactionDate").getDirection());
     }
 
@@ -1014,15 +1019,15 @@ class TransactionServiceImplTest {
         first.setAsset(asset(assetId, "BTC"));
         first.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class), eq(null)))
             .thenReturn(openTransactionsPage(0, 20, 1, first));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(first));
 
-        transactionService.list(userId, 0, 20, null, TransactionListView.OPEN, 20, null, null, null, null);
+        transactionService.list(userId, 0, 20, null, TransactionListView.OPEN, 20, null, null, null, null, null);
 
         ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
-        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), pageableCaptor.capture());
+        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), pageableCaptor.capture(), eq(null));
         Sort sort = pageableCaptor.getValue().getSort();
         assertEquals(Sort.Direction.ASC, sort.getOrderFor("exchange.name").getDirection());
         assertEquals(Sort.Direction.ASC, sort.getOrderFor("asset.symbol").getDirection());
@@ -1030,7 +1035,7 @@ class TransactionServiceImplTest {
     }
 
     @Test
-    void matchedViewDateSortAscendingKeepsPairsGrouped() {
+    void matchedViewDateSortUsesTimestampAndExactAssetFilter() {
         UUID buyAId = UUID.randomUUID();
         UUID sellAId = UUID.randomUUID();
         UUID buyBId = UUID.randomUUID();
@@ -1042,37 +1047,45 @@ class TransactionServiceImplTest {
         buyA.setAsset(asset(assetId, "BTC"));
         buyA.setExchange(exchange(exchangeId));
 
-        Transaction sellA = existingSell("1.0", "60000", "2026-02-11T10:00:00Z");
+        Transaction sellA = existingSell("1.0", "60000", "2026-02-13T01:00:00+05:00");
         sellA.setId(sellAId);
         sellA.setUser(user(userId));
         sellA.setAsset(asset(assetId, "BTC"));
         sellA.setExchange(exchange(exchangeId));
 
-        Transaction buyB = existingBuy("2.0", "50000", "2026-02-12T10:00:00Z");
+        Asset wrappedBitcoin = asset(UUID.randomUUID(), "WBTC");
+        Transaction buyB = existingBuy("2.0", "50000", "2026-02-12T11:00:00Z");
         buyB.setId(buyBId);
         buyB.setUser(user(userId));
-        buyB.setAsset(asset(assetId, "BTC"));
+        buyB.setAsset(wrappedBitcoin);
         buyB.setExchange(exchange(exchangeId));
 
-        Transaction sellB = existingSell("2.0", "60000", "2026-02-13T10:00:00Z");
+        Transaction sellB = existingSell("2.0", "60000", "2026-02-12T21:00:00Z");
         sellB.setId(sellBId);
         sellB.setUser(user(userId));
-        sellB.setAsset(asset(assetId, "BTC"));
+        sellB.setAsset(wrappedBitcoin);
         sellB.setExchange(exchange(exchangeId));
 
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sellB, buyB, sellA, buyA));
 
-        var page = transactionService.list(userId, 0, 20, null, TransactionListView.MATCHED, 2, "date", "asc", null, null);
+        var page = transactionService.list(userId, 0, 20, null, TransactionListView.MATCHED, 2, "date", "asc", null, null, null);
 
         assertEquals(List.of(buyAId, sellAId, buyBId, sellBId), page.getContent().stream().map(TransactionResponse::id).toList());
+
+        var filteredPage = transactionService.list(
+            userId, 0, 20, null, TransactionListView.MATCHED, 1, "date", "desc", null, null, "btc"
+        );
+
+        assertEquals(2, filteredPage.getTotalElements());
+        assertEquals(List.of(buyAId, sellAId), filteredPage.getContent().stream().map(TransactionResponse::id).toList());
     }
 
     @Test
-    void matchedViewDateSortDescendingKeepsPairsGrouped() {
-        UUID buyAId = UUID.randomUUID();
+    void matchedViewDateSortUsesIdTieBreakForEquivalentTimestamps() {
+        UUID buyAId = UUID.fromString("00000000-0000-0000-0000-000000000001");
         UUID sellAId = UUID.randomUUID();
-        UUID buyBId = UUID.randomUUID();
+        UUID buyBId = UUID.fromString("00000000-0000-0000-0000-000000000002");
         UUID sellBId = UUID.randomUUID();
 
         Transaction buyA = existingBuy("1.0", "50000", "2026-02-10T10:00:00Z");
@@ -1081,7 +1094,7 @@ class TransactionServiceImplTest {
         buyA.setAsset(asset(assetId, "BTC"));
         buyA.setExchange(exchange(exchangeId));
 
-        Transaction sellA = existingSell("1.0", "60000", "2026-02-11T10:00:00Z");
+        Transaction sellA = existingSell("1.0", "60000", "2026-02-13T10:00:00Z");
         sellA.setId(sellAId);
         sellA.setUser(user(userId));
         sellA.setAsset(asset(assetId, "BTC"));
@@ -1093,7 +1106,7 @@ class TransactionServiceImplTest {
         buyB.setAsset(asset(assetId, "BTC"));
         buyB.setExchange(exchange(exchangeId));
 
-        Transaction sellB = existingSell("2.0", "60000", "2026-02-13T10:00:00Z");
+        Transaction sellB = existingSell("2.0", "60000", "2026-02-13T12:00:00+02:00");
         sellB.setId(sellBId);
         sellB.setUser(user(userId));
         sellB.setAsset(asset(assetId, "BTC"));
@@ -1102,9 +1115,9 @@ class TransactionServiceImplTest {
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sellB, buyB, sellA, buyA));
 
-        var page = transactionService.list(userId, 0, 20, null, TransactionListView.MATCHED, 2, "date", "desc", null, null);
+        var page = transactionService.list(userId, 0, 20, null, TransactionListView.MATCHED, 2, "date", "desc", null, null, null);
 
-        assertEquals(List.of(buyBId, sellBId, buyAId, sellAId), page.getContent().stream().map(TransactionResponse::id).toList());
+        assertEquals(List.of(buyAId, sellAId, buyBId, sellBId), page.getContent().stream().map(TransactionResponse::id).toList());
     }
 
     @Test
@@ -1151,7 +1164,8 @@ class TransactionServiceImplTest {
             "date",
             "asc",
             OffsetDateTime.parse("2026-01-01T00:00:00+02:00"),
-            OffsetDateTime.parse("2026-01-02T00:00:00+02:00")
+            OffsetDateTime.parse("2026-01-02T00:00:00+02:00"),
+            null
         );
 
         assertEquals(2, page.getTotalElements());

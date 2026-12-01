@@ -398,10 +398,12 @@ class RepositoryPostgresIntegrationTest {
         );
         Set<UUID> matchedIds = Set.of(matchedBuy.getId(), matchedSell.getId());
         var firstPage = transactionRepository.findOpenTransactions(
-            user.getId(), null, null, null, matchedIds, PageRequest.of(0, 1, sort)
+            user.getId(), null, null, null, matchedIds, PageRequest.of(0, 1, sort),
+            null
         );
         var secondPage = transactionRepository.findOpenTransactions(
-            user.getId(), null, null, null, matchedIds, PageRequest.of(1, 1, sort)
+            user.getId(), null, null, null, matchedIds, PageRequest.of(1, 1, sort),
+            null
         );
 
         assertEquals(2, firstPage.getTotalElements());
@@ -457,7 +459,8 @@ class RepositoryPostgresIntegrationTest {
             OffsetDateTime.parse("2026-01-01T00:00:00Z"),
             null,
             Set.of(),
-            PageRequest.of(0, 20, Sort.by(Sort.Order.asc("transactionDate")))
+            PageRequest.of(0, 20, Sort.by(Sort.Order.asc("transactionDate"))),
+            null
         );
         var toOnlyPage = transactionRepository.findOpenTransactions(
             user.getId(),
@@ -465,7 +468,8 @@ class RepositoryPostgresIntegrationTest {
             null,
             OffsetDateTime.parse("2026-01-02T00:00:00Z"),
             Set.of(),
-            PageRequest.of(0, 20, Sort.by(Sort.Order.asc("transactionDate")))
+            PageRequest.of(0, 20, Sort.by(Sort.Order.asc("transactionDate"))),
+            null
         );
         var filteredPage = transactionRepository.findOpenTransactions(
             user.getId(),
@@ -473,12 +477,41 @@ class RepositoryPostgresIntegrationTest {
             OffsetDateTime.parse("2026-01-01T00:00:00Z"),
             OffsetDateTime.parse("2026-01-02T00:00:00Z"),
             Set.of(),
-            PageRequest.of(0, 20, Sort.by(Sort.Order.asc("transactionDate")))
+            PageRequest.of(0, 20, Sort.by(Sort.Order.asc("transactionDate"))),
+            null
         );
 
         assertEquals(List.of(insideWindow.getId(), afterWindow.getId()), fromOnlyPage.getContent().stream().map(Transaction::getId).toList());
         assertEquals(List.of(beforeWindow.getId(), insideWindow.getId()), toOnlyPage.getContent().stream().map(Transaction::getId).toList());
         assertEquals(List.of(insideWindow.getId()), filteredPage.getContent().stream().map(Transaction::getId).toList());
+    }
+
+    @Test
+    void openTransactionsSortTimestampsBeforePaginatingExactAssetResults() {
+        User user = persistUser("tx-exact");
+        Asset btc = persistAsset("BTCX", "Bitcoin Exact");
+        Asset wrapped = persistAsset("WBTCX", "Wrapped Bitcoin Exact");
+        Exchange exchange = persistExchange("Exact Exchange", "BTCX");
+
+        Transaction older = persistTransaction(user, btc, exchange, TransactionType.BUY,
+            "1", "1", "10", "10", "2026-02-13T01:00:00+05:00");
+        Transaction newer = persistTransaction(user, btc, exchange, TransactionType.BUY,
+            "1", "1", "10", "10", "2026-02-12T21:00:00Z");
+        persistTransaction(user, wrapped, exchange, TransactionType.BUY,
+            "1", "1", "10", "10", "2026-02-14T00:00:00Z");
+
+        var sort = Sort.by(Sort.Order.desc("transactionDate").nullsLast(), Sort.Order.asc("id"));
+        var firstPage = transactionRepository.findOpenTransactions(
+            user.getId(), null, null, null, Set.of(), PageRequest.of(0, 1, sort), "BTCX"
+        );
+        var secondPage = transactionRepository.findOpenTransactions(
+            user.getId(), null, null, null, Set.of(), PageRequest.of(1, 1, sort), "BTCX"
+        );
+
+        assertEquals(2, firstPage.getTotalElements());
+        assertEquals(2, secondPage.getTotalElements());
+        assertEquals(List.of(newer.getId()), firstPage.getContent().stream().map(Transaction::getId).toList());
+        assertEquals(List.of(older.getId()), secondPage.getContent().stream().map(Transaction::getId).toList());
     }
 
     @Test

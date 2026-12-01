@@ -125,6 +125,7 @@ export const tradingApi = {
     page?: number;
     size?: number;
     search?: string;
+    assetSymbol?: string;
     view?: TransactionView;
     groupSize?: number;
     sortBy?: TransactionSortBy;
@@ -140,6 +141,9 @@ export const tradingApi = {
     const trimmedSearch = params?.search?.trim();
     if (trimmedSearch) {
       queryParams.set('search', trimmedSearch);
+    }
+    if (params?.assetSymbol) {
+      queryParams.set('assetSymbol', params.assetSymbol);
     }
     if (params?.groupSize && params.groupSize > 0) {
       queryParams.set('groupSize', String(params.groupSize));

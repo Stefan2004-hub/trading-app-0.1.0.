@@ -36,7 +36,8 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
         OffsetDateTime dateFromInclusive,
         OffsetDateTime dateToExclusive,
         Set<UUID> matchedTransactionIds,
-        Pageable pageable
+        Pageable pageable,
+        String assetSymbol
     ) {
         CriteriaBuilder cb = entityManager.getCriteriaBuilder();
 
@@ -54,7 +55,8 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
             searchPattern,
             dateFromInclusive,
             dateToExclusive,
-            matchedTransactionIds
+            matchedTransactionIds,
+            assetSymbol
         ));
         query.orderBy(buildOrder(cb, root, assetJoin, exchangeJoin, pageable.getSort()));
 
@@ -76,7 +78,8 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
             searchPattern,
             dateFromInclusive,
             dateToExclusive,
-            matchedTransactionIds
+            matchedTransactionIds,
+            assetSymbol
         ));
 
         long total = entityManager.createQuery(countQuery).getSingleResult();
@@ -92,7 +95,8 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
         String searchPattern,
         OffsetDateTime dateFromInclusive,
         OffsetDateTime dateToExclusive,
-        Set<UUID> matchedTransactionIds
+        Set<UUID> matchedTransactionIds,
+        String assetSymbol
     ) {
         List<Predicate> predicates = new ArrayList<>();
         predicates.add(cb.equal(root.get("user").get("id"), userId));
@@ -102,6 +106,9 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
             predicates.add(root.get("id").in(matchedTransactionIds).not());
         }
 
+        if (assetSymbol != null) {
+            predicates.add(cb.equal(cb.upper(assetJoin.get("symbol")), assetSymbol));
+        }
         if (searchPattern != null) {
             predicates.add(cb.or(
                 cb.like(cb.lower(assetJoin.get("symbol")), searchPattern),
@@ -134,6 +141,9 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
                 case "exchange.name" -> exchangeJoin.get("name");
                 default -> root.get(sortOrder.getProperty());
             };
+            if (Sort.NullHandling.NULLS_LAST.equals(sortOrder.getNullHandling())) {
+                orders.add(cb.asc(cb.<Integer>selectCase().when(path.isNull(), 1).otherwise(0)));
+            }
             orders.add(sortOrder.isAscending() ? cb.asc(path) : cb.desc(path));
         }
         return orders;

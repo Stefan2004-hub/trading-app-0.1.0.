@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { useAssetSpotPrices } from '../hooks/useAssetSpotPrices';
 import type { AssetPriceState } from '../hooks/useAssetSpotPrices';
 import type { AssetSummary, DashboardGroupingMode, PortfolioAssetPerformance } from '../types/trading';
@@ -334,7 +335,15 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
 
                 return (
                   <tr key={row.symbol}>
-                    <td title={row.assetName}>{row.symbol}</td>
+                    <td>
+                      <Link
+                        className="inline-link-button"
+                        title={row.assetName}
+                        to={`/transactions?${new URLSearchParams({ assetSymbol: row.symbol })}`}
+                      >
+                        {row.symbol}
+                      </Link>
+                    </td>
                     <td>{formatNumber(String(row.netAmount))}</td>
                     <td>{formatUsd(String(row.usdInvested))}</td>
                     <td>

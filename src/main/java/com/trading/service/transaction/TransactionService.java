@@ -24,7 +24,8 @@ public interface TransactionService {
         String sortBy,
         String sortDirection,
         OffsetDateTime dateFromInclusive,
-        OffsetDateTime dateToExclusive
+        OffsetDateTime dateToExclusive,
+        String assetSymbol
     );
 
     TransactionResponse buy(UUID userId, BuyTransactionRequest request);

@@ -380,7 +380,12 @@ export function TransactionHistoryTable({
                   {visibleColumns.includes('realizedPnl') ? <th>Realized PnL</th> : null}
                   {visibleColumns.includes('date') ? (
                     <th>
-                      <button type="button" className="date-sort-header" onClick={handleDateHeaderClick}>
+                      <button
+                        type="button"
+                        className="date-sort-header"
+                        onClick={handleDateHeaderClick}
+                        title={transactionView === 'MATCHED' ? 'Sort pairs by their latest transaction date' : undefined}
+                      >
                         Date {sortBy === 'date' ? (sortDirection === 'desc' ? '↓' : '↑') : ''}
                       </button>
                     </th>

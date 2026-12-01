@@ -16,6 +16,7 @@ public interface TransactionRepositoryCustom {
         OffsetDateTime dateFromInclusive,
         OffsetDateTime dateToExclusive,
         Set<UUID> matchedTransactionIds,
-        Pageable pageable
+        Pageable pageable,
+        String assetSymbol
     );
 }
