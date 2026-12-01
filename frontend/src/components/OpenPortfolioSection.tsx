@@ -1,8 +1,8 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAssetSpotPrices } from '../hooks/useAssetSpotPrices';
 import type { AssetPriceState } from '../hooks/useAssetSpotPrices';
-import type { AssetSummary, DashboardGroupingMode, PortfolioAssetPerformance } from '../types/trading';
+import type { AssetSummary, DashboardGroupingMode, PortfolioAssetPerformance, SortDirection } from '../types/trading';
 import { formatNumber, formatUsd } from '../utils/format';
 
 interface OpenPortfolioSectionProps {
@@ -48,6 +48,7 @@ interface AssetViewRow {
   realizedProfit: number;
   currentPrice: number | null;
   currentValue: number | null;
+  unrealizedPercent: number | null;
   priceState?: AssetPriceState;
 }
 
@@ -57,9 +58,97 @@ interface ExchangeViewRow {
   totalValueUsd: number | null;
   realizedProfitUsd: number;
   portfolioPercent: number | null;
+  unrealizedPercent: number | null;
+}
+
+interface SortColumn<Key> {
+  key: Key;
+  label: string;
+}
+
+interface PortfolioSort<Key> {
+  key: Key;
+  direction: SortDirection;
+}
+
+const assetColumns = [
+  { key: 'symbol', label: 'Asset' },
+  { key: 'netAmount', label: 'Net Amount' },
+  { key: 'usdInvested', label: 'USD Invested' },
+  { key: 'currentPrice', label: 'Current Price' },
+  { key: 'currentValue', label: 'Current Value' },
+  { key: 'realizedProfit', label: 'Realized Profit' },
+  { key: 'unrealizedPercent', label: 'Unrealized P&L %' }
+] as const satisfies readonly SortColumn<keyof AssetViewRow>[];
+
+const exchangeColumns = [
+  { key: 'exchangeName', label: 'Exchange Name' },
+  { key: 'usdInvested', label: 'USD Invested' },
+  { key: 'totalValueUsd', label: 'Current Market Value' },
+  { key: 'portfolioPercent', label: 'Percentage of Portfolio' },
+  { key: 'realizedProfitUsd', label: 'Realized Profit' },
+  { key: 'unrealizedPercent', label: 'Unrealized P&L %' }
+] as const satisfies readonly SortColumn<keyof ExchangeViewRow>[];
+
+function sortPortfolioRows<Key extends string, Row extends Record<Key, string | number | null>>(
+  rows: readonly Row[],
+  sort: PortfolioSort<Key>
+): Row[] {
+  return [...rows].sort((left, right) => {
+    const a = left[sort.key];
+    const b = right[sort.key];
+    const aMissing = a === null || (typeof a === 'number' && !Number.isFinite(a));
+    const bMissing = b === null || (typeof b === 'number' && !Number.isFinite(b));
+    if (aMissing || bMissing) {
+      return Number(aMissing) - Number(bMissing);
+    }
+
+    const comparison = typeof a === 'string' ? a.localeCompare(String(b)) : Number(a) - Number(b);
+    return sort.direction === 'asc' ? comparison : -comparison;
+  });
+}
+
+function PortfolioTableHeaders<Key extends string>({
+  columns,
+  sort,
+  setSort
+}: {
+  columns: readonly SortColumn<Key>[];
+  sort: PortfolioSort<Key>;
+  setSort: (sort: PortfolioSort<Key>) => void;
+}): JSX.Element {
+  return (
+    <thead>
+      <tr>
+        {columns.map(({ key, label }) => {
+          const direction = sort.key === key ? sort.direction : undefined;
+          return (
+            <th key={key} scope="col" aria-sort={direction === 'asc' ? 'ascending' : direction === 'desc' ? 'descending' : undefined}>
+              <button
+                type="button"
+                className="table-sort-header"
+                onClick={() => setSort({ key, direction: direction === 'asc' ? 'desc' : 'asc' })}
+              >
+                {label} <span aria-hidden="true">{direction === 'asc' ? '↑' : direction === 'desc' ? '↓' : '↕'}</span>
+              </button>
+            </th>
+          );
+        })}
+      </tr>
+    </thead>
+  );
 }
 
 export function OpenPortfolioSection({ assetSummary, performance, groupingMode }: OpenPortfolioSectionProps): JSX.Element {
+  const [assetSort, setAssetSort] = useState<PortfolioSort<(typeof assetColumns)[number]['key']>>({
+    key: 'symbol',
+    direction: 'asc'
+  });
+  const [exchangeSort, setExchangeSort] = useState<PortfolioSort<(typeof exchangeColumns)[number]['key']>>({
+    key: 'totalValueUsd',
+    direction: 'desc'
+  });
+
   const assetNameBySymbol = useMemo(() => {
     const map = new Map<string, string>();
     for (const row of assetSummary) {
@@ -160,18 +249,20 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
       grouped.set(row.symbol, next);
     }
 
-    return Array.from(grouped.values())
-      .map((row) => ({
+    return Array.from(grouped.values(), (row) => {
+      const currentValue = row.hasUnknownOpenValue ? null : row.currentValueSum;
+      return {
         assetName: row.assetName,
         symbol: row.symbol,
         netAmount: row.netAmount,
         usdInvested: row.usdInvested,
         realizedProfit: row.realizedProfit,
         currentPrice: row.currentPrice,
-        currentValue: row.hasUnknownOpenValue ? null : row.currentValueSum,
+        currentValue,
+        unrealizedPercent: spotUnrealizedPercent(currentValue, row.usdInvested),
         priceState: pricesBySymbol[row.symbol]
-      }))
-      .sort((a, b) => a.symbol.localeCompare(b.symbol));
+      };
+    });
   }, [assetNameBySymbol, pricesBySymbol, rowValuations]);
 
   const exchangeRows = useMemo<ExchangeViewRow[]>(() => {
@@ -216,20 +307,19 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
     const hasUnknownAny = activeRows.some((row) => row.hasUnknownOpenValue);
     const globalValue = hasUnknownAny ? null : activeRows.reduce((sum, row) => sum + row.totalValueSum, 0);
 
-    return activeRows
-      .map((row) => {
-        const totalValueUsd = row.hasUnknownOpenValue ? null : row.totalValueSum;
-        const portfolioPercent =
-          totalValueUsd === null || globalValue === null || globalValue <= 0 ? null : (totalValueUsd / globalValue) * 100;
-        return {
-          exchangeName: row.exchangeName,
-          usdInvested: row.usdInvested,
-          totalValueUsd,
-          realizedProfitUsd: row.realizedProfitUsd,
-          portfolioPercent
-        };
-      })
-      .sort((left, right) => (right.totalValueUsd ?? -1) - (left.totalValueUsd ?? -1));
+    return activeRows.map((row) => {
+      const totalValueUsd = row.hasUnknownOpenValue ? null : row.totalValueSum;
+      const portfolioPercent =
+        totalValueUsd === null || globalValue === null || globalValue <= 0 ? null : (totalValueUsd / globalValue) * 100;
+      return {
+        exchangeName: row.exchangeName,
+        usdInvested: row.usdInvested,
+        totalValueUsd,
+        realizedProfitUsd: row.realizedProfitUsd,
+        portfolioPercent,
+        unrealizedPercent: spotUnrealizedPercent(totalValueUsd, row.usdInvested)
+      };
+    });
   }, [rowValuations]);
 
   const globalMarketValue = useMemo(() => {
@@ -311,19 +401,9 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
       {groupingMode === 'ASSET' && assetRows.length > 0 ? (
         <div className="table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Asset</th>
-                <th>Net Amount</th>
-                <th>USD Invested</th>
-                <th>Current Price</th>
-                <th>Current Value</th>
-                <th>Realized Profit</th>
-                <th>Unrealized P&amp;L %</th>
-              </tr>
-            </thead>
+            <PortfolioTableHeaders columns={assetColumns} sort={assetSort} setSort={setAssetSort} />
             <tbody>
-              {assetRows.map((row) => {
+              {sortPortfolioRows(assetRows, assetSort).map((row) => {
                 const diff =
                   row.currentValue === null || !Number.isFinite(row.currentValue)
                     ? null
@@ -331,7 +411,7 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
                 const valueClassName = diff === null ? '' : diff >= 0 ? 'pnl-positive' : 'pnl-negative';
                 const realizedClassName =
                   row.realizedProfit > 0 ? 'pnl-positive' : row.realizedProfit < 0 ? 'pnl-negative' : '';
-                const unrealizedPercent = displayUnrealizedPercent(spotUnrealizedPercent(row.currentValue, row.usdInvested));
+                const unrealizedPercent = displayUnrealizedPercent(row.unrealizedPercent);
 
                 return (
                   <tr key={row.symbol}>
@@ -371,21 +451,12 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
       {groupingMode === 'EXCHANGE' && exchangeRows.length > 0 ? (
         <div className="table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Exchange Name</th>
-                <th>USD Invested</th>
-                <th>Current Market Value</th>
-                <th>Percentage of Portfolio</th>
-                <th>Realized Profit</th>
-                <th>Unrealized P&amp;L %</th>
-              </tr>
-            </thead>
+            <PortfolioTableHeaders columns={exchangeColumns} sort={exchangeSort} setSort={setExchangeSort} />
             <tbody>
-              {exchangeRows.map((row) => {
+              {sortPortfolioRows(exchangeRows, exchangeSort).map((row) => {
                 const realizedClassName =
                   row.realizedProfitUsd > 0 ? 'pnl-positive' : row.realizedProfitUsd < 0 ? 'pnl-negative' : '';
-                const unrealizedPercent = displayUnrealizedPercent(spotUnrealizedPercent(row.totalValueUsd, row.usdInvested));
+                const unrealizedPercent = displayUnrealizedPercent(row.unrealizedPercent);
                 return (
                   <tr key={row.exchangeName}>
                     <td>{row.exchangeName}</td>

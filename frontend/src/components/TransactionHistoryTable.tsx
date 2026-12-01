@@ -382,7 +382,7 @@ export function TransactionHistoryTable({
                     <th>
                       <button
                         type="button"
-                        className="date-sort-header"
+                        className="table-sort-header"
                         onClick={handleDateHeaderClick}
                         title={transactionView === 'MATCHED' ? 'Sort pairs by their latest transaction date' : undefined}
                       >

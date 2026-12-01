@@ -1539,7 +1539,7 @@ a {
   margin: 0;
 }
 
-.date-sort-header {
+.table-sort-header {
   width: auto;
   margin: 0;
   padding: 0.15rem 0.3rem;
@@ -1552,7 +1552,7 @@ a {
   border-radius: 4px;
 }
 
-.date-sort-header:hover {
+.table-sort-header:hover {
   background: #e2e8f0;
 }
 
