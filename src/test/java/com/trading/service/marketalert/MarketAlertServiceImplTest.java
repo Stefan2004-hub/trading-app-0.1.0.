@@ -334,6 +334,25 @@ class MarketAlertServiceImplTest {
     }
 
     @Test
+    void scanUsesLatestDateAfterEarlierDateIsBackfilled() {
+        LocalDate cutoff = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        LocalDate backfilledDate = cutoff.minusDays(1);
+        List<AssetHistoricData> rows = buildRowsWithClosesEndingOn(cutoff, buySignalCloses());
+        when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId)).thenReturn(rows);
+
+        marketAlertService.scan(userId);
+
+        ArgumentCaptor<List<MarketSnapshotDTO>> snapshotsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(cache).put(any(), snapshotsCaptor.capture());
+        assertEquals(cutoff, snapshotsCaptor.getValue().get(0).lastUpdatedDate());
+
+        ArgumentCaptor<MarketAlert> alertCaptor = ArgumentCaptor.forClass(MarketAlert.class);
+        verify(marketAlertRepository, times(2)).save(alertCaptor.capture());
+        assertTrue(alertCaptor.getAllValues().stream().allMatch(alert -> cutoff.equals(alert.getTriggerDate())));
+        assertTrue(alertCaptor.getAllValues().stream().noneMatch(alert -> backfilledDate.equals(alert.getTriggerDate())));
+    }
+
+    @Test
     void cutoffDateUsesUtcAroundMidnight() {
         assertEquals(
             LocalDate.of(2026, 11, 29),

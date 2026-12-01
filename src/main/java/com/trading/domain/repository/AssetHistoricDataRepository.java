@@ -32,6 +32,15 @@ public interface AssetHistoricDataRepository extends JpaRepository<AssetHistoric
 
     @Query(
         """
+            select min(row.dayDate)
+            from AssetHistoricData row
+            where row.asset.id = :assetId
+            """
+    )
+    LocalDate findEarliestDayDateByAssetId(@Param("assetId") UUID assetId);
+
+    @Query(
+        """
             select row.dayDate
             from AssetHistoricData row
             where row.asset.id = :assetId
