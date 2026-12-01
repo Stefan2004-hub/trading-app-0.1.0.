@@ -757,12 +757,18 @@ public class TransactionServiceImpl implements TransactionService {
         BigDecimal runningCostBasisUsd = ZERO;
 
         for (Transaction tx : history) {
+            // Asset-denominated sell fee percentages are derived from the stored fee amount.
+            // Replaying them as an input percentage would incorrectly require a USD fee.
+            BigDecimal feePercentage = tx.getTransactionType() == TransactionType.SELL
+                && tx.getAsset().getSymbol().equalsIgnoreCase(tx.getFeeCurrency())
+                ? null
+                : tx.getFeePercentage();
             FeeState feeState = resolveFeeState(
                 tx.getGrossAmount(),
                 tx.getUnitPriceUsd(),
                 tx.getAsset().getSymbol(),
                 tx.getFeeAmount(),
-                tx.getFeePercentage(),
+                feePercentage,
                 tx.getFeeCurrency(),
                 tx.getTransactionType() == TransactionType.SELL
             );
@@ -797,19 +803,20 @@ public class TransactionServiceImpl implements TransactionService {
                 tx.setTotalSpentUsd(sellAmounts.totalUsd());
 
                 BigDecimal soldCostBasisUsd;
-                if (runningQuantity.compareTo(tx.getGrossAmount()) == 0) {
+                if (runningQuantity.compareTo(ZERO) > 0
+                    && runningQuantity.subtract(tx.getGrossAmount()).abs().compareTo(MATCH_EPSILON) <= 0) {
                     soldCostBasisUsd = runningCostBasisUsd;
                     runningCostBasisUsd = ZERO;
+                    runningQuantity = ZERO;
                 } else {
                     BigDecimal averageCostPerUnit = runningQuantity.compareTo(ZERO) == 0
                         ? ZERO
                         : runningCostBasisUsd.divide(runningQuantity, COST_SCALE, RoundingMode.HALF_UP);
                     soldCostBasisUsd = averageCostPerUnit.multiply(tx.getGrossAmount());
                     runningCostBasisUsd = runningCostBasisUsd.subtract(soldCostBasisUsd);
+                    runningQuantity = runningQuantity.subtract(tx.getGrossAmount());
                 }
                 tx.setRealizedPnl(tx.getTotalSpentUsd().subtract(soldCostBasisUsd));
-
-                runningQuantity = runningQuantity.subtract(tx.getGrossAmount());
             }
         }
 

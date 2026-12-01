@@ -108,44 +108,34 @@ public interface TransactionRepository extends JpaRepository<Transaction, UUID>,
 
     @Query(
         value = """
+            WITH positions AS (
+                SELECT
+                    symbol,
+                    SUM(current_balance) AS net_quantity,
+                    SUM(total_invested_usd) AS total_invested
+                FROM user_portfolio_performance
+                WHERE user_id = :userId
+                GROUP BY symbol
+            ), realized AS (
+                SELECT
+                    a.symbol,
+                    SUM(COALESCE(t.realized_pnl, 0)) AS realized_pnl
+                FROM transactions t
+                JOIN assets a ON a.id = t.asset_id
+                WHERE t.user_id = :userId
+                  AND t.transaction_type = 'SELL'
+                GROUP BY a.symbol
+            )
             SELECT
                 a.name AS assetName,
                 a.symbol AS assetSymbol,
-                SUM(
-                    CASE
-                        WHEN t.transaction_type = 'BUY' THEN t.net_amount
-                        ELSE -t.net_amount
-                    END
-                ) AS netQuantity,
-                SUM(
-                    CASE
-                        WHEN t.transaction_type = 'BUY' THEN t.total_spent_usd
-                        ELSE -(t.total_spent_usd - COALESCE(t.realized_pnl, 0))
-                    END
-                ) AS totalInvested,
-                SUM(
-                    CASE
-                        WHEN t.transaction_type = 'SELL' THEN COALESCE(t.realized_pnl, 0)
-                        ELSE 0
-                    END
-                ) AS totalRealizedProfit
-            FROM transactions t
-            JOIN assets a ON a.id = t.asset_id
-            WHERE t.user_id = :userId
-            GROUP BY a.id, a.name, a.symbol
-            HAVING
-                SUM(
-                    CASE
-                        WHEN t.transaction_type = 'BUY' THEN t.net_amount
-                        ELSE -t.net_amount
-                    END
-                ) <> 0
-                OR SUM(
-                    CASE
-                        WHEN t.transaction_type = 'SELL' THEN COALESCE(t.realized_pnl, 0)
-                        ELSE 0
-                    END
-                ) <> 0
+                p.net_quantity AS netQuantity,
+                p.total_invested AS totalInvested,
+                COALESCE(r.realized_pnl, 0) AS totalRealizedProfit
+            FROM positions p
+            JOIN assets a ON a.symbol = p.symbol
+            LEFT JOIN realized r ON r.symbol = p.symbol
+            WHERE p.net_quantity <> 0 OR COALESCE(r.realized_pnl, 0) <> 0
             ORDER BY a.symbol
             """,
         nativeQuery = true

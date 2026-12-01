@@ -292,6 +292,65 @@ class TransactionServiceImplTest {
     }
 
     @Test
+    void fullSellClearsCostBasisForPositiveRoundingResidue() {
+        List<Transaction> history = inMemoryHistory(existingBuy("1", "100", "2026-02-10T10:00:00Z"));
+
+        TransactionResponse response = transactionService.sell(
+            userId, sellRequest(new BigDecimal("0.999999999999999917"), null, null, null)
+        );
+
+        assertEquals(0, calculateRemainingInvestedUsd(history).compareTo(BigDecimal.ZERO));
+        assertEquals(0, response.realizedPnl().compareTo(
+            new BigDecimal("0.999999999999999917").multiply(new BigDecimal("60000")).subtract(new BigDecimal("100"))
+        ));
+    }
+
+    @Test
+    void fullSellClearsCostBasisForNegativeRoundingResidueAtToleranceBoundary() {
+        List<Transaction> history = inMemoryHistory(existingBuy("1", "100", "2026-02-10T10:00:00Z"));
+
+        TransactionResponse response = transactionService.sell(
+            userId, sellRequest(new BigDecimal("1.000000000001"), null, null, null)
+        );
+
+        assertEquals(0, calculateRemainingInvestedUsd(history).compareTo(BigDecimal.ZERO));
+        assertEquals(0, response.realizedPnl().compareTo(
+            new BigDecimal("1.000000000001").multiply(new BigDecimal("60000")).subtract(new BigDecimal("100"))
+        ));
+    }
+
+    @Test
+    void assetFeePartialSaleRetainsGrossBasedQuantityAndRemainingCost() {
+        List<Transaction> history = inMemoryHistory(existingBuy("1", "100", "2026-02-10T10:00:00Z"));
+
+        TransactionResponse response = transactionService.sell(
+            userId, sellRequest(new BigDecimal("0.4"), new BigDecimal("0.01"), null, "BTC")
+        );
+
+        assertEquals(0, response.netAmount().compareTo(new BigDecimal("0.39")));
+        assertEquals(0, calculateCurrentBalance(history).compareTo(new BigDecimal("0.6")));
+        assertEquals(0, calculateRemainingInvestedUsd(history).compareTo(new BigDecimal("60")));
+    }
+
+    @Test
+    void reentryAfterRoundedExitStartsWithFreshCostBasis() {
+        List<Transaction> history = inMemoryHistory(existingBuy("1", "100", "2026-02-10T10:00:00Z"));
+        transactionService.sell(userId, sellRequest(new BigDecimal("0.999999999999999917"), null, null, null));
+        transactionService.buy(userId, new BuyTransactionRequest(
+            assetId, exchangeId, new BigDecimal("0.25"), null, null, null,
+            BuyInputMode.COIN_AMOUNT, null, new BigDecimal("100000"),
+            OffsetDateTime.parse("2026-02-14T10:00:00Z")
+        ));
+        TransactionResponse finalSell = transactionService.sell(userId, new SellTransactionRequest(
+            assetId, exchangeId, new BigDecimal("0.25"), null, null, null,
+            new BigDecimal("60000"), OffsetDateTime.parse("2026-02-15T10:00:00Z")
+        ));
+
+        assertEquals(0, finalSell.realizedPnl().compareTo(new BigDecimal("-10000")));
+        assertEquals(0, calculateRemainingInvestedUsd(history).compareTo(BigDecimal.ZERO));
+    }
+
+    @Test
     void finalSellAfterPartialSellLeavesNoResidualInvestedOrBalance() {
         List<Transaction> history = inMemoryHistory(
             existingBuy("1", "0.4", "2026-02-10T10:00:00Z"),
@@ -1177,7 +1236,7 @@ class TransactionServiceImplTest {
         return history.stream()
             .map(tx -> tx.getTransactionType() == TransactionType.BUY
                 ? tx.getNetAmount()
-                : tx.getNetAmount().negate())
+                : tx.getGrossAmount().negate())
             .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 

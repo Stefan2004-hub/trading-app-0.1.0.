@@ -169,6 +169,33 @@ class PortfolioServiceImplTest {
     }
 
     @Test
+    void closedResidueRowsKeepRealizedPnlInSummaryWithZeroPercentages() {
+        UUID userId = UUID.randomUUID();
+        when(transactionRepository.findPortfolioPerformanceByUserId(userId)).thenReturn(List.of(
+            new PortfolioProjectionRow("Link", "Coinbase", "0", "0", "0"),
+            new PortfolioProjectionRow("Zec", "Gateio", "0", "0", "0")
+        ));
+        when(transactionRepository.findLatestUnitPricesByUserId(userId)).thenReturn(List.of());
+        when(transactionRepository.findRealizedPnlByUserId(userId)).thenReturn(List.of(
+            new RealizedPnlRow("Link", "Coinbase", "-2.8462"),
+            new RealizedPnlRow("Zec", "Gateio", "1.296499999999999530")
+        ));
+
+        PortfolioSummaryResponse summary = portfolioService.getSummary(userId);
+
+        assertEquals(0, summary.totalInvestedUsd().compareTo(BigDecimal.ZERO));
+        assertEquals(0, summary.totalCurrentValueUsd().compareTo(BigDecimal.ZERO));
+        assertEquals(0, summary.totalPnlUsd().compareTo(new BigDecimal("-1.549700000000000470")));
+        assertEquals(0, summary.totalPnlPercent().compareTo(BigDecimal.ZERO));
+        assertEquals(0, summary.totalPnlPercentByAsset().get("LINK").compareTo(BigDecimal.ZERO));
+        assertEquals(0, summary.totalPnlPercentByAsset().get("ZEC").compareTo(BigDecimal.ZERO));
+        assertEquals(0, summary.assets().get(0).totalPnlUsd().compareTo(new BigDecimal("-2.8462")));
+        assertEquals(0, summary.assets().get(1).totalPnlUsd().compareTo(new BigDecimal("1.296499999999999530")));
+        assertEquals(0, summary.assets().get(0).totalPnlPercent().compareTo(BigDecimal.ZERO));
+        assertEquals(0, summary.assets().get(1).totalPnlPercent().compareTo(BigDecimal.ZERO));
+    }
+
+    @Test
     void getAssetSummaryReturnsAggregatedRows() {
         UUID userId = UUID.randomUUID();
 
