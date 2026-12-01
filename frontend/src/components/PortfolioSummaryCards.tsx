@@ -34,7 +34,7 @@ export function PortfolioSummaryCards({ summary }: PortfolioSummaryCardsProps): 
       <article className="metric-card">
         <h3>Unrealized</h3>
         <p>
-          {formatUsd(summary.totalUnrealizedPnlUsd)} ({formatPercent(summary.totalUnrealizedPnlPercent)})
+          {formatUsd(summary.totalUnrealizedPnlUsd)} ({summary.totalUnrealizedPnlPercent === null ? '—' : formatPercent(summary.totalUnrealizedPnlPercent)})
         </p>
       </article>
     </section>

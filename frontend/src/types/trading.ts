@@ -117,7 +117,7 @@ export interface PortfolioAssetPerformance {
   currentUnitPriceUsd: string;
   currentValueUsd: string;
   unrealizedPnlUsd: string;
-  unrealizedPnlPercent: string;
+  unrealizedPnlPercent: string | null;
   realizedPnlUsd: string;
   totalPnlUsd: string;
   totalPnlPercent?: number | string | null;
@@ -135,12 +135,14 @@ export interface PortfolioSummary {
   totalInvestedUsd: string;
   totalCurrentValueUsd: string;
   totalUnrealizedPnlUsd: string;
-  totalUnrealizedPnlPercent: string;
+  totalUnrealizedPnlPercent: string | null;
   totalRealizedPnlUsd: string;
   totalPnlUsd: string;
   totalPnlPercent?: number | string | null;
   totalPnlPercentByAsset?: Record<string, number | string | null> | null;
   totalPnlPercentByExchange?: Record<string, number | string | null> | null;
+  unrealizedPnlPercentByAsset: Record<string, string | null>;
+  unrealizedPnlPercentByExchange: Record<string, string | null>;
   assets: PortfolioAssetPerformance[];
 }
 

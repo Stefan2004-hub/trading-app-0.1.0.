@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -101,6 +102,8 @@ class PortfolioServiceImplTest {
         assertEquals(0, summary.totalPnlPercentByAsset().get("ETH").compareTo(new BigDecimal("-15")));
         assertEquals(0, summary.totalPnlPercentByExchange().get("Binance").compareTo(new BigDecimal("12.5")));
         assertEquals(0, summary.totalPnlPercentByExchange().get("Coinbase").compareTo(new BigDecimal("-15")));
+        assertEquals(0, summary.unrealizedPnlPercentByAsset().get("BTC").compareTo(new BigDecimal("10")));
+        assertEquals(0, summary.unrealizedPnlPercentByExchange().get("Coinbase").compareTo(new BigDecimal("-10")));
         assertEquals(2, summary.assets().size());
     }
 
@@ -128,6 +131,10 @@ class PortfolioServiceImplTest {
         assertEquals(0, summary.assets().get(2).totalPnlUsd().compareTo(new BigDecimal("10")));
         assertEquals(0, summary.assets().get(2).totalPnlPercent().compareTo(BigDecimal.ZERO));
         assertEquals(0, summary.totalPnlPercentByExchange().get("Unknown Exchange").compareTo(BigDecimal.ZERO));
+        assertEquals(0, summary.totalUnrealizedPnlPercent().compareTo(new BigDecimal("-1.25")));
+        assertEquals(0, summary.unrealizedPnlPercentByAsset().get("BTC").compareTo(new BigDecimal("-1.25")));
+        assertNull(summary.unrealizedPnlPercentByExchange().get("Unknown Exchange"));
+        assertNull(summary.assets().get(2).unrealizedPnlPercent());
     }
 
     @Test
@@ -150,6 +157,7 @@ class PortfolioServiceImplTest {
 
         assertEquals(1, summary.totalPnlPercentByExchange().size());
         assertEquals(0, summary.totalPnlPercentByExchange().get("Binance").compareTo(new BigDecimal("1.25")));
+        assertEquals(0, summary.unrealizedPnlPercentByExchange().get("Binance").compareTo(new BigDecimal("-1.25")));
         assertEquals(0, summary.assets().get(2).totalPnlPercent().compareTo(BigDecimal.ZERO));
     }
 
@@ -163,7 +171,9 @@ class PortfolioServiceImplTest {
         PortfolioSummaryResponse summary = portfolioService.getSummary(userId);
 
         assertEquals(0, summary.totalPnlPercent().compareTo(BigDecimal.ZERO));
-        assertEquals(0, summary.totalUnrealizedPnlPercent().compareTo(BigDecimal.ZERO));
+        assertNull(summary.totalUnrealizedPnlPercent());
+        assertEquals(0, summary.unrealizedPnlPercentByAsset().size());
+        assertEquals(0, summary.unrealizedPnlPercentByExchange().size());
         assertEquals(0, summary.totalPnlPercentByAsset().size());
         assertEquals(0, summary.totalPnlPercentByExchange().size());
     }
@@ -193,6 +203,61 @@ class PortfolioServiceImplTest {
         assertEquals(0, summary.assets().get(1).totalPnlUsd().compareTo(new BigDecimal("1.296499999999999530")));
         assertEquals(0, summary.assets().get(0).totalPnlPercent().compareTo(BigDecimal.ZERO));
         assertEquals(0, summary.assets().get(1).totalPnlPercent().compareTo(BigDecimal.ZERO));
+        assertNull(summary.totalUnrealizedPnlPercent());
+        assertNull(summary.unrealizedPnlPercentByAsset().get("LINK"));
+        assertNull(summary.unrealizedPnlPercentByExchange().get("Coinbase"));
+        assertNull(summary.assets().get(0).unrealizedPnlPercent());
+    }
+
+    @Test
+    void unrealizedPercentagesUseSummedOpenBasisDespiteLargeRealizedLossAndClosedGroups() {
+        UUID userId = UUID.randomUUID();
+        when(transactionRepository.findPortfolioPerformanceByUserId(userId)).thenReturn(List.of(
+            new PortfolioProjectionRow("BTC", "Binance", "1", "100", "100"),
+            new PortfolioProjectionRow("BTC", "Coinbase", "1", "300", "300"),
+            new PortfolioProjectionRow("ETH", "Binance", "1", "200", "200"),
+            new PortfolioProjectionRow("SOL", "Kraken", "0", "0", "0")
+        ));
+        when(transactionRepository.findLatestUnitPricesByUserId(userId)).thenReturn(List.of(
+            new LatestPriceRow("BTC", "Binance", "150"),
+            new LatestPriceRow("BTC", "Coinbase", "270"),
+            new LatestPriceRow("ETH", "Binance", "200")
+        ));
+        when(transactionRepository.findRealizedPnlByUserId(userId)).thenReturn(List.of(
+            new RealizedPnlRow("BTC", "Binance", "-10000"),
+            new RealizedPnlRow("SOL", "Kraken", "30")
+        ));
+
+        PortfolioSummaryResponse summary = portfolioService.getSummary(userId);
+
+        assertEquals(0, summary.totalUnrealizedPnlPercent().compareTo(new BigDecimal("3.33333300")));
+        assertEquals(0, summary.unrealizedPnlPercentByAsset().get("BTC").compareTo(new BigDecimal("5")));
+        assertEquals(0, summary.unrealizedPnlPercentByAsset().get("ETH").compareTo(BigDecimal.ZERO));
+        assertEquals(0, summary.unrealizedPnlPercentByExchange().get("Binance").compareTo(new BigDecimal("16.66666700")));
+        assertEquals(0, summary.unrealizedPnlPercentByExchange().get("Coinbase").compareTo(new BigDecimal("-10")));
+        assertNull(summary.unrealizedPnlPercentByAsset().get("SOL"));
+        assertNull(summary.unrealizedPnlPercentByExchange().get("Kraken"));
+        assertEquals(0, summary.assets().get(2).unrealizedPnlPercent().compareTo(BigDecimal.ZERO));
+        assertEquals(0, summary.totalRealizedPnlUsd().compareTo(new BigDecimal("-9970")));
+        assertEquals(0, summary.totalPnlUsd().compareTo(new BigDecimal("-9950")));
+    }
+
+    @Test
+    void openHoldingWithZeroRemainingBasisHasUnavailableUnrealizedPercent() {
+        UUID userId = UUID.randomUUID();
+        when(transactionRepository.findPortfolioPerformanceByUserId(userId)).thenReturn(List.of(
+            new PortfolioProjectionRow("BTC", "Binance", "1", "0", "25")
+        ));
+        when(transactionRepository.findLatestUnitPricesByUserId(userId)).thenReturn(List.of());
+        when(transactionRepository.findRealizedPnlByUserId(userId)).thenReturn(List.of());
+
+        PortfolioSummaryResponse summary = portfolioService.getSummary(userId);
+
+        assertEquals(0, summary.totalUnrealizedPnlUsd().compareTo(new BigDecimal("25")));
+        assertNull(summary.totalUnrealizedPnlPercent());
+        assertNull(summary.unrealizedPnlPercentByAsset().get("BTC"));
+        assertNull(summary.unrealizedPnlPercentByExchange().get("Binance"));
+        assertNull(summary.assets().get(0).unrealizedPnlPercent());
     }
 
     @Test
