@@ -14,6 +14,8 @@ public record PortfolioSummaryResponse(
     BigDecimal totalPnlPercent,
     Map<String, BigDecimal> totalPnlPercentByAsset,
     Map<String, BigDecimal> totalPnlPercentByExchange,
+    Map<String, BigDecimal> unrealizedPnlPercentByAsset,
+    Map<String, BigDecimal> unrealizedPnlPercentByExchange,
     List<PortfolioAssetPerformanceResponse> assets
 ) {
 }

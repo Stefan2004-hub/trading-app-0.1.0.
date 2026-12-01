@@ -29,6 +29,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -103,6 +104,8 @@ class PortfolioControllerIntegrationTest {
             new BigDecimal("10.78125"),
             Map.of("BTC", new BigDecimal("12.5")),
             Map.of("Binance", new BigDecimal("12.5")),
+            nullablePercentages("BTC", "CLOSED", new BigDecimal("10")),
+            nullablePercentages("Binance", "Retired", new BigDecimal("10")),
             List.of(assetRow())
         );
         when(portfolioService.getSummary(userId)).thenReturn(summary);
@@ -114,10 +117,40 @@ class PortfolioControllerIntegrationTest {
             .andExpect(jsonPath("$.totalPnlPercent").value(10.78125))
             .andExpect(jsonPath("$.totalPnlPercentByAsset.BTC").value(12.5))
             .andExpect(jsonPath("$.totalPnlPercentByExchange.Binance").value(12.5))
+            .andExpect(jsonPath("$.totalUnrealizedPnlPercent").value(8.75))
+            .andExpect(jsonPath("$.unrealizedPnlPercentByAsset.BTC").value(10))
+            .andExpect(jsonPath("$.unrealizedPnlPercentByAsset.CLOSED").value(org.hamcrest.Matchers.nullValue()))
+            .andExpect(jsonPath("$.unrealizedPnlPercentByExchange.Binance").value(10))
+            .andExpect(jsonPath("$.unrealizedPnlPercentByExchange.Retired").value(org.hamcrest.Matchers.nullValue()))
             .andExpect(jsonPath("$.assets[0].symbol").value("BTC"))
+            .andExpect(jsonPath("$.assets[0].unrealizedPnlPercent").value(10))
             .andExpect(jsonPath("$.assets[0].totalPnlPercent").value(12.5));
 
         verify(portfolioService).getSummary(eq(userId));
+    }
+
+    @Test
+    void summaryEndpointSerializesUnavailableUnrealizedPercentagesAsNull() throws Exception {
+        UUID userId = UUID.randomUUID();
+        when(portfolioService.getSummary(userId)).thenReturn(new PortfolioSummaryResponse(
+            BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, null,
+            new BigDecimal("-20"), new BigDecimal("-20"), BigDecimal.ZERO,
+            Map.of("SOL", BigDecimal.ZERO), Map.of("Kraken", BigDecimal.ZERO),
+            nullablePercentages("SOL", "CLOSED", null),
+            nullablePercentages("Kraken", "Retired", null),
+            List.of(new PortfolioAssetPerformanceResponse(
+                "SOL", "Kraken", BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, null,
+                new BigDecimal("-20"), new BigDecimal("-20"), BigDecimal.ZERO
+            ))
+        ));
+
+        mockMvc.perform(get("/api/portfolio/summary").with(authentication(authenticationFor(userId))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.totalUnrealizedPnlPercent").value(org.hamcrest.Matchers.nullValue()))
+            .andExpect(jsonPath("$.unrealizedPnlPercentByAsset.SOL").value(org.hamcrest.Matchers.nullValue()))
+            .andExpect(jsonPath("$.unrealizedPnlPercentByExchange.Kraken").value(org.hamcrest.Matchers.nullValue()))
+            .andExpect(jsonPath("$.assets[0].unrealizedPnlPercent").value(org.hamcrest.Matchers.nullValue()));
     }
 
     @Test
@@ -177,6 +210,13 @@ class PortfolioControllerIntegrationTest {
             List.of(new SimpleGrantedAuthority("ROLE_USER"))
         );
         return new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+    }
+
+    private static Map<String, BigDecimal> nullablePercentages(String openKey, String closedKey, BigDecimal value) {
+        Map<String, BigDecimal> percentages = new LinkedHashMap<>();
+        percentages.put(openKey, value);
+        percentages.put(closedKey, null);
+        return percentages;
     }
 
     private static PortfolioAssetPerformanceResponse assetRow() {

@@ -1,13 +1,12 @@
 import { useMemo } from 'react';
 import { useAssetSpotPrices } from '../hooks/useAssetSpotPrices';
 import type { AssetPriceState } from '../hooks/useAssetSpotPrices';
-import type { AssetSummary, DashboardGroupingMode, PortfolioAssetPerformance, PortfolioSummary } from '../types/trading';
+import type { AssetSummary, DashboardGroupingMode, PortfolioAssetPerformance } from '../types/trading';
 import { formatNumber, formatUsd } from '../utils/format';
 
 interface OpenPortfolioSectionProps {
   assetSummary: AssetSummary[];
   performance: PortfolioAssetPerformance[];
-  summary: PortfolioSummary | null;
   groupingMode: DashboardGroupingMode;
 }
 
@@ -15,30 +14,21 @@ function formatPercent(value: number): string {
   return `${formatNumber(value.toFixed(2))}%`;
 }
 
-type WinLossValue = number | string | null | undefined;
-
-function displayWinLoss(value: WinLossValue): { text: string; className: string } {
-  if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
-    return { text: '---', className: '' };
+function spotUnrealizedPercent(marketValue: number | null, remainingBasis: number): number | null {
+  if (marketValue === null || !Number.isFinite(marketValue) || !Number.isFinite(remainingBasis) || remainingBasis <= 0) {
+    return null;
   }
-  if (typeof value === 'string' && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim())) {
-    return { text: '---', className: '' };
-  }
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) {
-    return { text: '---', className: '' };
-  }
-  return {
-    text: `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(numeric)}%`,
-    className: numeric > 0 ? 'pnl-positive' : numeric < 0 ? 'pnl-negative' : ''
-  };
+  return ((marketValue - remainingBasis) / remainingBasis) * 100;
 }
 
-function groupedWinLoss(
-  values: Record<string, number | string | null> | null | undefined,
-  key: string
-): WinLossValue {
-  return values && Object.prototype.hasOwnProperty.call(values, key) ? values[key] : undefined;
+function displayUnrealizedPercent(value: number | null): { text: string; className: string } {
+  if (value === null || !Number.isFinite(value)) {
+    return { text: '—', className: '' };
+  }
+  return {
+    text: `${new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}%`,
+    className: value > 0 ? 'pnl-positive' : value < 0 ? 'pnl-negative' : ''
+  };
 }
 
 interface BasePerformanceRow {
@@ -64,12 +54,11 @@ interface ExchangeViewRow {
   exchangeName: string;
   usdInvested: number;
   totalValueUsd: number | null;
-  unrealizedPnlPercent: number | null;
   realizedProfitUsd: number;
   portfolioPercent: number | null;
 }
 
-export function OpenPortfolioSection({ assetSummary, performance, summary, groupingMode }: OpenPortfolioSectionProps): JSX.Element {
+export function OpenPortfolioSection({ assetSummary, performance, groupingMode }: OpenPortfolioSectionProps): JSX.Element {
   const assetNameBySymbol = useMemo(() => {
     const map = new Map<string, string>();
     for (const row of assetSummary) {
@@ -231,14 +220,10 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
         const totalValueUsd = row.hasUnknownOpenValue ? null : row.totalValueSum;
         const portfolioPercent =
           totalValueUsd === null || globalValue === null || globalValue <= 0 ? null : (totalValueUsd / globalValue) * 100;
-        const unrealizedPnlPercent =
-          totalValueUsd === null || row.usdInvested <= 0 ? null : ((totalValueUsd - row.usdInvested) / row.usdInvested) * 100;
-
         return {
           exchangeName: row.exchangeName,
           usdInvested: row.usdInvested,
           totalValueUsd,
-          unrealizedPnlPercent,
           realizedProfitUsd: row.realizedProfitUsd,
           portfolioPercent
         };
@@ -286,7 +271,7 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
       : globalMarketValue >= totalInvested
         ? 'pnl-positive'
         : 'pnl-negative';
-  const portfolioWinLoss = displayWinLoss(summary?.totalPnlPercent);
+  const portfolioUnrealizedPercent = displayUnrealizedPercent(spotUnrealizedPercent(globalMarketValue, totalInvested));
 
   return (
     <section className="history-panel history-panel-prominent">
@@ -311,12 +296,12 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
           <p>{activeExchangeCount}</p>
         </div>
         <div className="metric-card" aria-describedby="win-loss-explanation">
-          <h3>Win/Loss %</h3>
-          <p className={portfolioWinLoss.className}>{portfolioWinLoss.text}</p>
+          <h3>Unrealized P&amp;L %</h3>
+          <p className={portfolioUnrealizedPercent.className}>{portfolioUnrealizedPercent.text}</p>
         </div>
       </div>
       <p id="win-loss-explanation" className="portfolio-metric-explanation">
-        Win/Loss % uses the latest recorded transaction price, or the average buy price when no transaction price is available. The market value shown uses spot prices.
+        Unrealized P&amp;L % compares the displayed spot market value with the remaining cost basis. Values are calculated before rounding the displayed dollar amounts.
       </p>
 
       {groupingMode === 'ASSET' && assetRows.length === 0 ? <p>No portfolio history yet.</p> : null}
@@ -333,7 +318,7 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
                 <th>Current Price</th>
                 <th>Current Value</th>
                 <th>Realized Profit</th>
-                <th>Win/Loss %</th>
+                <th>Unrealized P&amp;L %</th>
               </tr>
             </thead>
             <tbody>
@@ -345,7 +330,7 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
                 const valueClassName = diff === null ? '' : diff >= 0 ? 'pnl-positive' : 'pnl-negative';
                 const realizedClassName =
                   row.realizedProfit > 0 ? 'pnl-positive' : row.realizedProfit < 0 ? 'pnl-negative' : '';
-                const winLoss = displayWinLoss(groupedWinLoss(summary?.totalPnlPercentByAsset, row.symbol));
+                const unrealizedPercent = displayUnrealizedPercent(spotUnrealizedPercent(row.currentValue, row.usdInvested));
 
                 return (
                   <tr key={row.symbol}>
@@ -365,7 +350,7 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
                       {row.currentValue === null ? '---' : formatUsd(String(row.currentValue))}
                     </td>
                     <td className={realizedClassName}>{formatUsd(String(row.realizedProfit))}</td>
-                    <td className={winLoss.className}>{winLoss.text}</td>
+                    <td className={unrealizedPercent.className}>{unrealizedPercent.text}</td>
                   </tr>
                 );
               })}
@@ -382,38 +367,24 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
                 <th>Exchange Name</th>
                 <th>USD Invested</th>
                 <th>Current Market Value</th>
-                <th>Unrealized P/L %</th>
                 <th>Percentage of Portfolio</th>
                 <th>Realized Profit</th>
-                <th>Win/Loss %</th>
+                <th>Unrealized P&amp;L %</th>
               </tr>
             </thead>
             <tbody>
               {exchangeRows.map((row) => {
-                const unrealizedClassName =
-                  row.unrealizedPnlPercent === null
-                    ? ''
-                    : row.unrealizedPnlPercent > 0
-                      ? 'pnl-positive'
-                      : row.unrealizedPnlPercent < 0
-                        ? 'pnl-negative'
-                        : '';
                 const realizedClassName =
                   row.realizedProfitUsd > 0 ? 'pnl-positive' : row.realizedProfitUsd < 0 ? 'pnl-negative' : '';
-                const winLoss = displayWinLoss(
-                  row.totalValueUsd === null ? null : groupedWinLoss(summary?.totalPnlPercentByExchange, row.exchangeName)
-                );
+                const unrealizedPercent = displayUnrealizedPercent(spotUnrealizedPercent(row.totalValueUsd, row.usdInvested));
                 return (
                   <tr key={row.exchangeName}>
                     <td>{row.exchangeName}</td>
                     <td>{formatUsd(String(row.usdInvested))}</td>
                     <td>{row.totalValueUsd === null ? '---' : formatUsd(String(row.totalValueUsd))}</td>
-                    <td className={unrealizedClassName}>
-                      {row.unrealizedPnlPercent === null ? '---' : formatPercent(row.unrealizedPnlPercent)}
-                    </td>
                     <td>{row.portfolioPercent === null ? '---' : formatPercent(row.portfolioPercent)}</td>
                     <td className={realizedClassName}>{formatUsd(String(row.realizedProfitUsd))}</td>
-                    <td className={winLoss.className}>{winLoss.text}</td>
+                    <td className={unrealizedPercent.className}>{unrealizedPercent.text}</td>
                   </tr>
                 );
               })}

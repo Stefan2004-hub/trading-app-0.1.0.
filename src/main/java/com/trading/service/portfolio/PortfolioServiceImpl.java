@@ -52,18 +52,27 @@ public class PortfolioServiceImpl implements PortfolioService {
             .map(PortfolioAssetPerformanceResponse::realizedPnlUsd)
             .reduce(ZERO, BigDecimal::add);
         BigDecimal totalPnl = totalUnrealized.add(totalRealized);
-        BigDecimal totalUnrealizedPercent = percentage(totalUnrealized, totalInvested);
+        BigDecimal openBasis = performance.stream()
+            .filter(row -> row.currentBalance().compareTo(ZERO) > 0)
+            .map(PortfolioAssetPerformanceResponse::totalInvestedUsd)
+            .reduce(ZERO, BigDecimal::add);
+        BigDecimal openUnrealized = performance.stream()
+            .filter(row -> row.currentBalance().compareTo(ZERO) > 0)
+            .map(PortfolioAssetPerformanceResponse::unrealizedPnlUsd)
+            .reduce(ZERO, BigDecimal::add);
 
         return new PortfolioSummaryResponse(
             totalInvested,
             totalCurrentValue,
             totalUnrealized,
-            totalUnrealizedPercent,
+            unrealizedPercentage(openUnrealized, openBasis),
             totalRealized,
             totalPnl,
             percentage(totalPnl, totalInvested),
             groupedPercentages(performance, row -> row.symbol().toUpperCase(Locale.ROOT)),
             groupedPercentages(performance, row -> exchangeLabel(row.exchange())),
+            groupedUnrealizedPercentages(performance, row -> row.symbol().toUpperCase(Locale.ROOT)),
+            groupedUnrealizedPercentages(performance, row -> exchangeLabel(row.exchange())),
             performance
         );
     }
@@ -117,7 +126,8 @@ public class PortfolioServiceImpl implements PortfolioService {
         BigDecimal currentUnitPrice = latestPrices.getOrDefault(assetKey, avgBuyPrice);
         BigDecimal currentValue = currentBalance.multiply(currentUnitPrice);
         BigDecimal unrealizedPnl = currentValue.subtract(totalInvested);
-        BigDecimal unrealizedPnlPercent = percentage(unrealizedPnl, totalInvested);
+        BigDecimal unrealizedPnlPercent = currentBalance.compareTo(ZERO) > 0
+            ? unrealizedPercentage(unrealizedPnl, totalInvested) : null;
         BigDecimal realizedPnl = nullSafe(realizedPnlByAsset.get(assetKey));
         BigDecimal totalPnl = unrealizedPnl.add(realizedPnl);
 
@@ -153,6 +163,24 @@ public class PortfolioServiceImpl implements PortfolioService {
         return percentages;
     }
 
+    private static Map<String, BigDecimal> groupedUnrealizedPercentages(
+        List<PortfolioAssetPerformanceResponse> performance,
+        Function<PortfolioAssetPerformanceResponse, String> groupKey
+    ) {
+        Map<String, BigDecimal[]> totals = new LinkedHashMap<>();
+        for (PortfolioAssetPerformanceResponse row : performance) {
+            BigDecimal[] amounts = totals.computeIfAbsent(groupKey.apply(row), ignored -> new BigDecimal[] { ZERO, ZERO });
+            if (row.currentBalance().compareTo(ZERO) > 0) {
+                amounts[0] = amounts[0].add(row.unrealizedPnlUsd());
+                amounts[1] = amounts[1].add(row.totalInvestedUsd());
+            }
+        }
+
+        Map<String, BigDecimal> percentages = new LinkedHashMap<>();
+        totals.forEach((key, amounts) -> percentages.put(key, unrealizedPercentage(amounts[0], amounts[1])));
+        return percentages;
+    }
+
     private static String exchangeLabel(String exchange) {
         return exchange == null || exchange.isBlank() ? "Unknown Exchange" : exchange.trim();
     }
@@ -180,5 +208,9 @@ public class PortfolioServiceImpl implements PortfolioService {
             return ZERO;
         }
         return value.divide(base, 8, RoundingMode.HALF_UP).multiply(HUNDRED);
+    }
+
+    private static BigDecimal unrealizedPercentage(BigDecimal value, BigDecimal base) {
+        return base.compareTo(ZERO) == 0 ? null : percentage(value, base);
     }
 }
