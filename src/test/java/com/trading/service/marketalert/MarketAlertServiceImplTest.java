@@ -294,17 +294,7 @@ class MarketAlertServiceImplTest {
     @Test
     void scanIgnoresStoredCurrentDayRowAndUsesLatestCompletedRowDate() {
         LocalDate cutoff = LocalDate.now(ZoneOffset.UTC).minusDays(1);
-        List<BigDecimal> closes = List.of(
-            new BigDecimal("100"), new BigDecimal("101"), new BigDecimal("97"), new BigDecimal("94"),
-            new BigDecimal("91"), new BigDecimal("88"), new BigDecimal("85"), new BigDecimal("82"),
-            new BigDecimal("79"), new BigDecimal("76"), new BigDecimal("73"), new BigDecimal("70"),
-            new BigDecimal("67"), new BigDecimal("64"), new BigDecimal("61")
-        );
-        List<AssetHistoricData> rows = new ArrayList<>();
-        for (int i = 0; i < closes.size(); i++) {
-            BigDecimal close = closes.get(i);
-            rows.add(row(cutoff.minusDays(closes.size() - 1L - i), close.add(BigDecimal.ONE), close.subtract(BigDecimal.ONE), close));
-        }
+        List<AssetHistoricData> rows = buildRowsWithClosesEndingOn(cutoff, buySignalCloses());
         rows.add(row(cutoff.plusDays(1), new BigDecimal("2"), new BigDecimal("1"), new BigDecimal("1")));
         when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId)).thenReturn(rows);
 
@@ -319,6 +309,27 @@ class MarketAlertServiceImplTest {
             MarketAlertType.BUY,
             MarketAlertStrategyType.FIXED_14D,
             cutoff
+        );
+    }
+
+    @Test
+    void scanUsesLastCompletedRowForSnapshotAndAlertDateWhileYesterdayIsIncomplete() {
+        LocalDate cutoff = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        LocalDate lastCompletedDate = cutoff.minusDays(1);
+        when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId))
+            .thenReturn(buildRowsWithClosesEndingOn(lastCompletedDate, buySignalCloses()));
+
+        marketAlertService.scan(userId);
+
+        ArgumentCaptor<List<MarketSnapshotDTO>> captor = ArgumentCaptor.forClass(List.class);
+        verify(cache).put(any(), captor.capture());
+        assertEquals(lastCompletedDate, captor.getValue().get(0).lastUpdatedDate());
+        verify(marketAlertRepository).existsByUser_IdAndAsset_IdAndAlertTypeAndStrategyTypeAndTriggerDate(
+            userId,
+            assetId,
+            MarketAlertType.BUY,
+            MarketAlertStrategyType.FIXED_14D,
+            lastCompletedDate
         );
     }
 
@@ -340,9 +351,11 @@ class MarketAlertServiceImplTest {
     }
 
     private static List<AssetHistoricData> buildBuySignalRows() {
-        List<AssetHistoricData> rows = new ArrayList<>();
-        LocalDate startDate = LocalDate.of(2026, 1, 1);
-        List<BigDecimal> closes = List.of(
+        return buildRowsWithClosesEndingOn(LocalDate.of(2026, 1, 15), buySignalCloses());
+    }
+
+    private static List<BigDecimal> buySignalCloses() {
+        return List.of(
             new BigDecimal("100"),
             new BigDecimal("101"),
             new BigDecimal("97"),
@@ -359,7 +372,11 @@ class MarketAlertServiceImplTest {
             new BigDecimal("64"),
             new BigDecimal("61")
         );
+    }
 
+    private static List<AssetHistoricData> buildRowsWithClosesEndingOn(LocalDate endDate, List<BigDecimal> closes) {
+        List<AssetHistoricData> rows = new ArrayList<>();
+        LocalDate startDate = endDate.minusDays(closes.size() - 1L);
         for (int i = 0; i < closes.size(); i++) {
             BigDecimal close = closes.get(i);
             rows.add(row(startDate.plusDays(i), close.add(BigDecimal.ONE), close.subtract(BigDecimal.ONE), close));

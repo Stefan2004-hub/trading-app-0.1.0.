@@ -242,6 +242,46 @@ class HistoricalDataServiceImplTest {
     }
 
     @Test
+    void partialYesterdayCloseIsNotSavedAndIsRetriedUntilComplete() {
+        LocalDate syncEndDate = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        LocalDate lastCompletedDate = syncEndDate.minusDays(1);
+        when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate))
+            .thenReturn(lastCompletedDate);
+        when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), syncEndDate, syncEndDate))
+            .thenReturn(Set.of());
+        when(coinGeckoClient.fetchDailyQuotes("bitcoin", syncEndDate, syncEndDate)).thenReturn(
+            List.of(new CoinGeckoClient.CoinGeckoDailyQuote(
+                syncEndDate,
+                new java.math.BigDecimal("110"),
+                new java.math.BigDecimal("100"),
+                new java.math.BigDecimal("105"),
+                false
+            )),
+            List.of(new CoinGeckoClient.CoinGeckoDailyQuote(
+                syncEndDate,
+                new java.math.BigDecimal("120"),
+                new java.math.BigDecimal("100"),
+                new java.math.BigDecimal("118"),
+                true
+            ))
+        );
+
+        HistoricalDataSyncResponse firstRefresh = historicalDataService.syncIncremental(userId, null);
+
+        assertEquals(0, firstRefresh.rowsInserted());
+        verify(assetHistoricDataRepository, never()).saveAll(any());
+
+        HistoricalDataSyncResponse secondRefresh = historicalDataService.syncIncremental(userId, null);
+
+        assertEquals(1, secondRefresh.rowsInserted());
+        ArgumentCaptor<List<AssetHistoricData>> rowsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(assetHistoricDataRepository).saveAll(rowsCaptor.capture());
+        assertEquals(syncEndDate, rowsCaptor.getValue().get(0).getDayDate());
+        verify(coinGeckoClient, times(2)).fetchDailyQuotes("bitcoin", syncEndDate, syncEndDate);
+    }
+
+    @Test
     void syncIncrementalRequestsMissingYesterdayWhenStoredCurrentDayRowExists() {
         LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
         LocalDate syncEndDate = todayUtc.minusDays(1);

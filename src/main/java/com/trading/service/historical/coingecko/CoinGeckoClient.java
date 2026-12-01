@@ -26,6 +26,8 @@ import java.util.Map;
 @Component
 public class CoinGeckoClient {
 
+    private static final int CLOSING_SAMPLE_HOUR_UTC = 23;
+
     private final CoinGeckoProperties properties;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
@@ -104,40 +106,47 @@ public class CoinGeckoClient {
             if (!prices.isArray()) {
                 return List.of();
             }
-
-            Map<LocalDate, DayAggregator> byDay = new LinkedHashMap<>();
-            for (JsonNode pointNode : prices) {
-                if (!pointNode.isArray() || pointNode.size() < 2) {
-                    continue;
-                }
-
-                JsonNode timeNode = pointNode.get(0);
-                JsonNode priceNode = pointNode.get(1);
-                if (timeNode == null || priceNode == null || !timeNode.isNumber()) {
-                    continue;
-                }
-
-                BigDecimal price = decimalOrNull(priceNode);
-                if (price == null) {
-                    continue;
-                }
-
-                long timestampMillis = timeNode.asLong();
-                LocalDate dayDate = Instant.ofEpochMilli(timestampMillis).atOffset(ZoneOffset.UTC).toLocalDate();
-                if (dayDate.isBefore(startDate) || dayDate.isAfter(endDate)) {
-                    continue;
-                }
-
-                byDay.computeIfAbsent(dayDate, ignored -> new DayAggregator()).accept(price);
-            }
-
-            return byDay.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey(Comparator.naturalOrder()))
-                .map(entry -> entry.getValue().toQuote(entry.getKey()))
-                .toList();
+            return aggregateDailyQuotes(prices, startDate, endDate);
         } catch (IOException | RuntimeException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Invalid response from CoinGecko API.", ex);
         }
+    }
+
+    static List<CoinGeckoDailyQuote> aggregateDailyQuotes(
+        JsonNode prices,
+        LocalDate startDate,
+        LocalDate endDate
+    ) {
+        Map<LocalDate, DayAggregator> byDay = new LinkedHashMap<>();
+        for (JsonNode pointNode : prices) {
+            if (!pointNode.isArray() || pointNode.size() < 2) {
+                continue;
+            }
+
+            JsonNode timeNode = pointNode.get(0);
+            JsonNode priceNode = pointNode.get(1);
+            if (timeNode == null || priceNode == null || !timeNode.isNumber()) {
+                continue;
+            }
+
+            BigDecimal price = decimalOrNull(priceNode);
+            if (price == null) {
+                continue;
+            }
+
+            long timestampMillis = timeNode.asLong();
+            LocalDate dayDate = Instant.ofEpochMilli(timestampMillis).atOffset(ZoneOffset.UTC).toLocalDate();
+            if (dayDate.isBefore(startDate) || dayDate.isAfter(endDate)) {
+                continue;
+            }
+
+            byDay.computeIfAbsent(dayDate, ignored -> new DayAggregator()).accept(price, timestampMillis);
+        }
+
+        return byDay.entrySet().stream()
+            .sorted(Map.Entry.comparingByKey(Comparator.naturalOrder()))
+            .map(entry -> entry.getValue().toQuote(entry.getKey()))
+            .toList();
     }
 
     private String send(HttpRequest request, String operationName) {
@@ -208,8 +217,17 @@ public class CoinGeckoClient {
         LocalDate dayDate,
         BigDecimal highPrice,
         BigDecimal lowPrice,
-        BigDecimal closePrice
+        BigDecimal closePrice,
+        boolean complete
     ) {
+        public CoinGeckoDailyQuote(
+            LocalDate dayDate,
+            BigDecimal highPrice,
+            BigDecimal lowPrice,
+            BigDecimal closePrice
+        ) {
+            this(dayDate, highPrice, lowPrice, closePrice, true);
+        }
     }
 
     private static final class DayAggregator {
@@ -217,8 +235,10 @@ public class CoinGeckoClient {
         private BigDecimal high;
         private BigDecimal low;
         private BigDecimal close;
+        private long lastSampleMillis = Long.MIN_VALUE;
 
-        private void accept(BigDecimal price) {
+        private void accept(BigDecimal price, long timestampMillis) {
+            lastSampleMillis = Math.max(lastSampleMillis, timestampMillis);
             if (open == null) {
                 open = price;
                 high = price;
@@ -236,7 +256,12 @@ public class CoinGeckoClient {
         }
 
         private CoinGeckoDailyQuote toQuote(LocalDate dayDate) {
-            return new CoinGeckoDailyQuote(dayDate, high, low, close);
+            long closingSampleMillis = dayDate
+                .atTime(CLOSING_SAMPLE_HOUR_UTC, 0)
+                .toInstant(ZoneOffset.UTC)
+                .toEpochMilli();
+            boolean complete = lastSampleMillis >= closingSampleMillis;
+            return new CoinGeckoDailyQuote(dayDate, high, low, close, complete);
         }
     }
 }

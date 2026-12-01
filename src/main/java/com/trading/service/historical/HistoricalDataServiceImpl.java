@@ -255,6 +255,11 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
             if (quote.dayDate().isBefore(startDate) || quote.dayDate().isAfter(syncEndDate)) {
                 continue;
             }
+            // A day is not a completed close until CoinGecko has published its closing sample.
+            // Skipping it keeps the latest stored date behind, so the next refresh retries the day.
+            if (!quote.complete()) {
+                continue;
+            }
             if (existingDates.contains(quote.dayDate())) {
                 existingRowsSkipped++;
                 continue;
