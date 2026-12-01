@@ -320,6 +320,18 @@ class TransactionServiceImplTest {
     }
 
     @Test
+    void tinyPartialSaleWithinAbsoluteToleranceRetainsCostBasis() {
+        List<Transaction> history = inMemoryHistory(
+            existingBuy("0.000000000001", "0.1", "2026-02-10T10:00:00Z")
+        );
+
+        transactionService.sell(userId, sellRequest(new BigDecimal("0.0000000000001"), null, null, null));
+
+        assertEquals(0, calculateCurrentBalance(history).compareTo(new BigDecimal("0.0000000000009")));
+        assertEquals(0, calculateRemainingInvestedUsd(history).compareTo(new BigDecimal("0.09")));
+    }
+
+    @Test
     void assetFeePartialSaleRetainsGrossBasedQuantityAndRemainingCost() {
         List<Transaction> history = inMemoryHistory(existingBuy("1", "100", "2026-02-10T10:00:00Z"));
 
@@ -620,6 +632,30 @@ class TransactionServiceImplTest {
 
         assertEquals(true, response.matched());
         assertEquals(buyId, response.matchedTransactionId());
+    }
+
+    @Test
+    void listDoesNotMatchTinyPartialSaleWithinAbsoluteEpsilon() {
+        Transaction buy = existingBuy("0.000000000001", "1000000000000", "2026-02-12T10:00:00Z");
+        buy.setId(UUID.randomUUID());
+        buy.setUser(user(userId));
+        buy.setAsset(asset(assetId, "BTC"));
+        buy.setExchange(exchange(exchangeId));
+
+        Transaction sell = existingSell("0.0000000000001", "2000000000000", "2026-02-13T10:00:00Z");
+        sell.setId(UUID.randomUUID());
+        sell.setUser(user(userId));
+        sell.setAsset(asset(assetId, "BTC"));
+        sell.setExchange(exchange(exchangeId));
+
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
+            .thenReturn(openTransactionsPage(0, 1, 1, sell));
+        when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
+            .thenReturn(List.of(sell, buy));
+
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null).getContent().get(0);
+        assertEquals(false, response.matched());
+        assertNull(response.matchedTransactionId());
     }
 
     @Test
