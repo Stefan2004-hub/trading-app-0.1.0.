@@ -21,6 +21,7 @@ public record TransactionResponse(
     BigDecimal unitPriceUsd,
     BigDecimal totalSpentUsd,
     BigDecimal realizedPnl,
+    BigDecimal realizedPnlPercent,
     OffsetDateTime transactionDate,
     boolean matched,
     UUID matchedTransactionId,

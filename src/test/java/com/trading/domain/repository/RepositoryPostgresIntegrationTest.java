@@ -384,24 +384,31 @@ class RepositoryPostgresIntegrationTest {
             "2026-01-04T10:00:00Z"
         );
 
-        var page = transactionRepository.findOpenTransactions(
-            user.getId(),
-            null,
-            null,
-            null,
-            PageRequest.of(
-                0,
-                20,
-                Sort.by(
-                    Sort.Order.asc("exchange.name"),
-                    Sort.Order.asc("asset.symbol"),
-                    Sort.Order.desc("transactionDate")
-                )
-            )
+        Transaction matchedBuy = persistTransaction(user, ada, binance, TransactionType.BUY,
+            "1", "1", "5", "5", "2026-01-05T10:00:00Z");
+        Transaction matchedSell = persistTransaction(user, ada, binance, TransactionType.SELL,
+            "1", "1", "6", "6", "2026-01-06T10:00:00Z");
+        persistTransaction(user, ada, binance, TransactionType.SELL,
+            "2", "2", "5", "10", "2026-01-07T10:00:00Z");
+
+        var sort = Sort.by(
+            Sort.Order.asc("exchange.name"),
+            Sort.Order.asc("asset.symbol"),
+            Sort.Order.desc("transactionDate")
+        );
+        Set<UUID> matchedIds = Set.of(matchedBuy.getId(), matchedSell.getId());
+        var firstPage = transactionRepository.findOpenTransactions(
+            user.getId(), null, null, null, matchedIds, PageRequest.of(0, 1, sort)
+        );
+        var secondPage = transactionRepository.findOpenTransactions(
+            user.getId(), null, null, null, matchedIds, PageRequest.of(1, 1, sort)
         );
 
-        assertEquals(2, page.getTotalElements());
-        assertEquals(List.of(first.getId(), second.getId()), page.getContent().stream().map(Transaction::getId).toList());
+        assertEquals(2, firstPage.getTotalElements());
+        assertEquals(2, firstPage.getTotalPages());
+        assertEquals(2, secondPage.getTotalElements());
+        assertEquals(List.of(first.getId()), firstPage.getContent().stream().map(Transaction::getId).toList());
+        assertEquals(List.of(second.getId()), secondPage.getContent().stream().map(Transaction::getId).toList());
     }
 
     @Test
@@ -449,6 +456,7 @@ class RepositoryPostgresIntegrationTest {
             null,
             OffsetDateTime.parse("2026-01-01T00:00:00Z"),
             null,
+            Set.of(),
             PageRequest.of(0, 20, Sort.by(Sort.Order.asc("transactionDate")))
         );
         var toOnlyPage = transactionRepository.findOpenTransactions(
@@ -456,6 +464,7 @@ class RepositoryPostgresIntegrationTest {
             null,
             null,
             OffsetDateTime.parse("2026-01-02T00:00:00Z"),
+            Set.of(),
             PageRequest.of(0, 20, Sort.by(Sort.Order.asc("transactionDate")))
         );
         var filteredPage = transactionRepository.findOpenTransactions(
@@ -463,6 +472,7 @@ class RepositoryPostgresIntegrationTest {
             "%bit%",
             OffsetDateTime.parse("2026-01-01T00:00:00Z"),
             OffsetDateTime.parse("2026-01-02T00:00:00Z"),
+            Set.of(),
             PageRequest.of(0, 20, Sort.by(Sort.Order.asc("transactionDate")))
         );
 

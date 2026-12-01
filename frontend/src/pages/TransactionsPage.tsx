@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppHeader } from '../components/AppHeader';
 import { BuyTransactionModal } from '../components/BuyTransactionModal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -10,7 +10,6 @@ import { multiplyDecimal } from '../utils/decimal';
 import {
   clearTradingError,
   deleteTransaction,
-  loadTransactions,
   loadTradingBootstrap,
   openAccumulationTrade,
   submitBuyAndCloseAccumulation,
@@ -22,9 +21,11 @@ import {
 } from '../store/tradingSlice';
 import { useAppDispatch, useAppSelector } from '../store/hooks';
 import type {
+  PaginatedResponse,
   SortDirection,
   TradeFormPayload,
   TransactionColumnKey,
+  TransactionItem,
   TransactionSortBy,
   TransactionView,
   UpdateTransactionNetAmountPayload,
@@ -39,6 +40,7 @@ const DEFAULT_VISIBLE_COLUMNS: TransactionColumnKey[] = [
   'price',
   'currentPrice',
   'unrealizedPnl',
+  'pnlPercent',
   'usdInvested',
   'date',
   'actions'
@@ -54,6 +56,7 @@ const ALL_TRANSACTION_COLUMNS: TransactionColumnKey[] = [
   'price',
   'currentPrice',
   'unrealizedPnl',
+  'pnlPercent',
   'usdInvested',
   'remainingDollars',
   'realizedPnl',
@@ -61,7 +64,9 @@ const ALL_TRANSACTION_COLUMNS: TransactionColumnKey[] = [
   'actions'
 ];
 
-const STORAGE_KEY = 'trading.transactions.visibleColumns';
+const LEGACY_STORAGE_KEY = 'trading.transactions.visibleColumns';
+const STORAGE_KEY = 'trading.transactions.visibleColumns.v2';
+const EMPTY_TRANSACTIONS: TransactionItem[] = [];
 
 function sanitizeVisibleColumns(parsed: unknown): TransactionColumnKey[] {
   if (!Array.isArray(parsed)) {
@@ -83,8 +88,12 @@ function sanitizeVisibleColumns(parsed: unknown): TransactionColumnKey[] {
 function loadVisibleColumns(): TransactionColumnKey[] {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    if (!stored) return [...DEFAULT_VISIBLE_COLUMNS];
-    return sanitizeVisibleColumns(JSON.parse(stored));
+    if (stored) return sanitizeVisibleColumns(JSON.parse(stored));
+
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (!legacy) return [...DEFAULT_VISIBLE_COLUMNS];
+
+    return sanitizeVisibleColumns([...sanitizeVisibleColumns(JSON.parse(legacy)), 'pnlPercent']);
   } catch {
     return [...DEFAULT_VISIBLE_COLUMNS];
   }
@@ -132,15 +141,12 @@ export function TransactionsPage(): JSX.Element {
   const {
     assets,
     exchanges,
-    transactions,
     accumulationTrades,
     loading,
     bootstrapAttempted,
     submitting,
     error,
-    userPreferences,
-    transactionTotalPages,
-    transactionTotalElements
+    userPreferences
   } = useAppSelector((state) => state.trading);
   const authUserId = useAppSelector((state) => state.auth.user?.userId);
   const dateFromInclusive = dateFrom ? new Date(`${dateFrom}T00:00:00`).toISOString() : undefined;
@@ -153,51 +159,69 @@ export function TransactionsPage(): JSX.Element {
     void dispatch(loadTradingBootstrap(authUserId));
   }, [authUserId, bootstrapAttempted, dispatch, loading]);
 
+  const transactionQuery = useMemo(() => ({
+    page: currentPage,
+    size: pageSize,
+    search: searchTerm.trim(),
+    view: transactionView,
+    groupSize: transactionView === 'MATCHED' ? pageSize : undefined,
+    sortBy,
+    sortDirection,
+    dateFromInclusive,
+    dateToExclusive,
+    userId: authUserId
+  }), [currentPage, pageSize, searchTerm, transactionView, sortBy, sortDirection, dateFromInclusive, dateToExclusive, authUserId]);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [transactionResult, setTransactionResult] = useState<{
+    query: typeof transactionQuery;
+    version: number;
+    page?: PaginatedResponse<TransactionItem>;
+    error?: string;
+  } | null>(null);
+  const activeResult = transactionResult?.query === transactionQuery ? transactionResult : null;
+  const transactions = activeResult?.page?.content ?? EMPTY_TRANSACTIONS;
+  const transactionTotalPages = activeResult?.page?.totalPages ?? 0;
+  const transactionTotalElements = activeResult?.page?.totalElements ?? 0;
+  const lastPage = Math.max(0, transactionTotalPages - 1);
+  const isOutOfRange = Boolean(activeResult?.page) && currentPage > lastPage;
+  const transactionsLoading = activeResult?.version !== refreshVersion || isOutOfRange;
+
   useEffect(() => {
-    if (!bootstrapAttempted) {
-      return;
+    if (isOutOfRange && activeResult?.version === refreshVersion) {
+      setCurrentPage(lastPage);
     }
-    const timeoutId = window.setTimeout(() => {
-      void dispatch(
-        loadTransactions({
-          page: currentPage,
-          size: pageSize,
-          search: searchTerm.trim() ? searchTerm : undefined,
-          view: transactionView,
-          groupSize: transactionView === 'MATCHED' ? pageSize : undefined,
-          sortBy,
-          sortDirection,
-          dateFromInclusive,
-          dateToExclusive
-        })
-      );
+  }, [activeResult, isOutOfRange, lastPage, refreshVersion]);
+
+  useEffect(() => {
+    if (!bootstrapAttempted) return;
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(async () => {
+      try {
+        const page = await tradingApi.listTransactions(transactionQuery, controller.signal);
+        if (controller.signal.aborted) return;
+
+        setTransactionResult({ query: transactionQuery, version: refreshVersion, page });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+
+        setTransactionResult({
+          query: transactionQuery,
+          version: refreshVersion,
+          error: error instanceof Error ? error.message : 'Failed to load transactions'
+        });
+      }
     }, 250);
+
     return () => {
       window.clearTimeout(timeoutId);
+      controller.abort();
     };
-  }, [bootstrapAttempted, currentPage, dispatch, pageSize, searchTerm, transactionView, sortBy, sortDirection, dateFromInclusive, dateToExclusive]);
+  }, [bootstrapAttempted, refreshVersion, transactionQuery]);
 
-  useEffect(() => {
-    if (transactionTotalPages > 0 && currentPage >= transactionTotalPages) {
-      setCurrentPage(transactionTotalPages - 1);
-    }
-  }, [currentPage, transactionTotalPages]);
-
-  const refreshTransactionsForSearch = useCallback(async (): Promise<void> => {
-    await dispatch(
-      loadTransactions({
-        page: currentPage,
-        size: pageSize,
-        search: searchTerm.trim() ? searchTerm : undefined,
-        view: transactionView,
-        groupSize: transactionView === 'MATCHED' ? pageSize : undefined,
-        sortBy,
-        sortDirection,
-        dateFromInclusive,
-        dateToExclusive
-      })
-    ).unwrap();
-  }, [currentPage, dispatch, pageSize, searchTerm, transactionView, sortBy, sortDirection, dateFromInclusive, dateToExclusive]);
+  const refreshTransactions = useCallback((): void => {
+    setRefreshVersion((version) => version + 1);
+  }, []);
 
   const showToast = useCallback((message: string, variant: ToastVariant): void => {
     const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -214,13 +238,13 @@ export function TransactionsPage(): JSX.Element {
       const ok = updateTransaction.fulfilled.match(action);
       if (ok) {
         showToast('Transaction updated successfully.', 'success');
-        await refreshTransactionsForSearch();
+        refreshTransactions();
       } else {
         showToast('Failed to update transaction. Please try again.', 'error');
       }
       return ok;
     },
-    [authUserId, dispatch, refreshTransactionsForSearch, showToast]
+    [authUserId, dispatch, refreshTransactions, showToast]
   );
 
   const submitEditTransactionQuantity = useCallback(
@@ -230,13 +254,13 @@ export function TransactionsPage(): JSX.Element {
       const ok = updateTransactionNetAmount.fulfilled.match(action);
       if (ok) {
         showToast('Transaction quantity updated successfully.', 'success');
-        await refreshTransactionsForSearch();
+        refreshTransactions();
       } else {
         showToast('Failed to update transaction quantity. Please try again.', 'error');
       }
       return ok;
     },
-    [authUserId, dispatch, refreshTransactionsForSearch, showToast]
+    [authUserId, dispatch, refreshTransactions, showToast]
   );
 
   const submitDeleteTransaction = useCallback(
@@ -246,13 +270,13 @@ export function TransactionsPage(): JSX.Element {
       const ok = deleteTransaction.fulfilled.match(action);
       if (ok) {
         showToast('Transaction deleted successfully.', 'success');
-        await refreshTransactionsForSearch();
+        refreshTransactions();
       } else {
         showToast('Failed to delete transaction. Please try again.', 'error');
       }
       return ok;
     },
-    [authUserId, dispatch, refreshTransactionsForSearch, showToast]
+    [authUserId, dispatch, refreshTransactions, showToast]
   );
 
   const submitSellFromTransaction = useCallback(
@@ -262,13 +286,13 @@ export function TransactionsPage(): JSX.Element {
       const ok = submitSellTrade.fulfilled.match(action);
       if (ok) {
         showToast('Sell transaction created successfully.', 'success');
-        await refreshTransactionsForSearch();
+        refreshTransactions();
       } else {
         showToast('Failed to create sell transaction. Please try again.', 'error');
       }
       return ok;
     },
-    [authUserId, dispatch, refreshTransactionsForSearch, showToast]
+    [authUserId, dispatch, refreshTransactions, showToast]
   );
 
   const submitOpenAccumulationTrade = useCallback(
@@ -278,13 +302,13 @@ export function TransactionsPage(): JSX.Element {
       const ok = openAccumulationTrade.fulfilled.match(action);
       if (ok) {
         showToast('Accumulation trade opened successfully.', 'success');
-        await refreshTransactionsForSearch();
+        refreshTransactions();
       } else {
         showToast('Failed to open accumulation trade. Please try again.', 'error');
       }
       return ok;
     },
-    [authUserId, dispatch, refreshTransactionsForSearch, showToast]
+    [authUserId, dispatch, refreshTransactions, showToast]
   );
 
   const handleSortChange = useCallback((newSortBy: TransactionSortBy, newSortDirection: SortDirection): void => {
@@ -319,7 +343,7 @@ export function TransactionsPage(): JSX.Element {
       window.URL.revokeObjectURL(objectUrl);
 
       await dispatch(loadTradingBootstrap(authUserId)).unwrap();
-      await refreshTransactionsForSearch();
+      refreshTransactions();
       showToast('History purged. Check your device for the backup file.', 'success');
       setIsCleanHistoryConfirmOpen(false);
     } catch {
@@ -327,16 +351,16 @@ export function TransactionsPage(): JSX.Element {
     } finally {
       setCleaningHistory(false);
     }
-  }, [authUserId, dispatch, refreshTransactionsForSearch, showToast]);
+  }, [authUserId, dispatch, refreshTransactions, showToast]);
 
   return (
     <main className="workspace-shell">
       <AppHeader />
       <section className="workspace-panel transactions-workspace-panel">
         <h1>Trading</h1>
-        {error ? <p className="auth-error">{error}</p> : null}
+        {error || activeResult?.error ? <p className="auth-error">{error ?? activeResult?.error}</p> : null}
 
-        {transactionView === 'OPEN' ? <OpenTransactionSummaryCards transactions={transactions} assets={assets} /> : null}
+        {transactionView === 'OPEN' && activeResult?.page ? <OpenTransactionSummaryCards transactions={transactions} assets={assets} /> : null}
 
         <section className="transactions-title-row">
           <h2>Transaction List</h2>
@@ -413,6 +437,8 @@ export function TransactionsPage(): JSX.Element {
 
         <TransactionHistoryTable
           transactions={transactions}
+          loading={transactionsLoading}
+          loadFailed={Boolean(activeResult?.error)}
           transactionView={transactionView}
           onTransactionViewChange={(view) => {
             setTransactionView(view);
@@ -467,11 +493,15 @@ export function TransactionsPage(): JSX.Element {
           </select>
 
           <span className="transactions-pagination-label">
-            Page {transactionTotalPages === 0 ? 0 : currentPage + 1} of {transactionTotalPages}
-            {' '}(
-            {transactionView === 'MATCHED' ? Math.floor(transactionTotalElements / 2) : transactionTotalElements}
-            {' '}
-            {transactionView === 'MATCHED' ? 'pairs' : 'total'})
+            {transactionsLoading && (!activeResult?.page || isOutOfRange) ? 'Loading…' : (
+              <>
+                Page {transactionTotalPages === 0 ? 0 : currentPage + 1} of {transactionTotalPages}
+                {' '}(
+                {transactionView === 'MATCHED' ? transactionTotalElements / 2 : transactionTotalElements}
+                {' '}
+                {transactionView === 'MATCHED' ? 'pairs' : 'total'})
+              </>
+            )}
           </span>
 
           <div className="transactions-pagination-buttons">
@@ -479,7 +509,7 @@ export function TransactionsPage(): JSX.Element {
               type="button"
               className="secondary transactions-page-button"
               onClick={() => setCurrentPage((page) => Math.max(0, page - 1))}
-              disabled={loading || currentPage === 0}
+              disabled={transactionsLoading || currentPage === 0}
             >
               Previous
             </button>
@@ -487,7 +517,7 @@ export function TransactionsPage(): JSX.Element {
               type="button"
               className="secondary transactions-page-button"
               onClick={() => setCurrentPage((page) => page + 1)}
-              disabled={loading || currentPage + 1 >= transactionTotalPages}
+              disabled={transactionsLoading || currentPage + 1 >= transactionTotalPages}
             >
               Next
             </button>
@@ -520,7 +550,7 @@ export function TransactionsPage(): JSX.Element {
               const ok = submitBuyTrade.fulfilled.match(action);
               if (ok) {
                 showToast('Buy transaction created successfully.', 'success');
-                await refreshTransactionsForSearch();
+                refreshTransactions();
               } else {
                 showToast('Failed to create buy transaction. Please try again.', 'error');
               }
@@ -537,12 +567,12 @@ export function TransactionsPage(): JSX.Element {
             const ok = submitBuyAndCloseAccumulation.fulfilled.match(action);
             if (ok) {
               showToast('Accumulation trade completed successfully.', 'success');
-              await refreshTransactionsForSearch();
+              refreshTransactions();
               return true;
             }
 
             showToast('Failed to complete accumulation trade. Please try again.', 'error');
-            await refreshTransactionsForSearch();
+            refreshTransactions();
             return false;
           }}
         />

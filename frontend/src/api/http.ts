@@ -9,6 +9,7 @@ interface RequestOptions {
   body?: unknown;
   auth?: boolean;
   skipRefreshRetry?: boolean;
+  signal?: AbortSignal;
 }
 
 interface ApiErrorPayload {
@@ -112,11 +113,12 @@ function buildHeaders(auth: boolean, overrideToken?: string): HeadersInit {
 }
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, auth = true, skipRefreshRetry = false } = options;
+  const { method = 'GET', body, auth = true, skipRefreshRetry = false, signal } = options;
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method,
     headers: buildHeaders(auth),
+    signal,
     body: body === undefined ? undefined : JSON.stringify(body)
   });
 
@@ -127,7 +129,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
         method,
         body,
         auth,
-        skipRefreshRetry: true
+        skipRefreshRetry: true,
+        signal
       });
     }
   }

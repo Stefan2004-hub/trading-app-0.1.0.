@@ -10,7 +10,7 @@ import type {
   UpdateTransactionPayload
 } from '../types/trading';
 import type { AssetOption, ExchangeOption, TransactionItem } from '../types/trading';
-import { formatDateTime, formatNumber, formatUsd } from '../utils/format';
+import { formatDateTime, formatNumber, formatPercent, formatUsd } from '../utils/format';
 import { useAssetSpotPrices } from '../hooks/useAssetSpotPrices';
 import { ConfirmDialog } from './ConfirmDialog';
 import { EditTransactionModal } from './EditTransactionModal';
@@ -27,6 +27,7 @@ const ALL_COLUMNS: { key: TransactionColumnKey; label: string }[] = [
   { key: 'price', label: 'Price' },
   { key: 'currentPrice', label: 'Current Price' },
   { key: 'unrealizedPnl', label: 'Unrealized P&L' },
+  { key: 'pnlPercent', label: 'P&L %' },
   { key: 'usdInvested', label: 'USD Invested' },
   { key: 'remainingDollars', label: 'Remaining Dollars' },
   { key: 'realizedPnl', label: 'Realized PnL' },
@@ -40,6 +41,8 @@ const TOGGLEABLE_COLUMNS = ALL_COLUMNS.filter(
 
 interface TransactionHistoryTableProps {
   transactions: TransactionItem[];
+  loading: boolean;
+  loadFailed: boolean;
   transactionView: TransactionView;
   onTransactionViewChange: (view: TransactionView) => void;
   accumulationTrades: AccumulationTradeItem[];
@@ -74,8 +77,17 @@ function labelExchange(exchangeId: string, exchanges: ExchangeOption[]): string 
   return exchanges.find((item) => item.id === exchangeId)?.name ?? exchangeId;
 }
 
+function renderPnlPercent(value: number | null): JSX.Element | string {
+  if (value === null || !Number.isFinite(value)) return '---';
+
+  const className = value > 0 ? 'pnl-positive' : value < 0 ? 'pnl-negative' : '';
+  return <span className={className}>{formatPercent(String(value))}</span>;
+}
+
 export function TransactionHistoryTable({
   transactions,
+  loading,
+  loadFailed,
   transactionView,
   onTransactionViewChange,
   accumulationTrades,
@@ -199,10 +211,6 @@ export function TransactionHistoryTable({
     }
     return map;
   }, [transactions]);
-  const openBuyTransactions = useMemo(
-    () => transactions.filter((tx) => tx.transactionType === 'BUY' && !tx.matched),
-    [transactions]
-  );
   const openAccumulationByExitTransactionId = useMemo(() => {
     const map = new Map<string, AccumulationTradeItem>();
     for (const trade of accumulationTrades) {
@@ -214,7 +222,7 @@ export function TransactionHistoryTable({
   }, [accumulationTrades]);
   const rowsToRender = useMemo(() => {
     if (transactionView === 'OPEN') {
-      return openBuyTransactions.map((tx) => ({ tx, groupClassName: '' }));
+      return transactions.map((tx) => ({ tx, groupClassName: '' }));
     }
 
     const visited = new Set<string>();
@@ -238,7 +246,7 @@ export function TransactionHistoryTable({
     }
 
     return groupedRows;
-  }, [openBuyTransactions, transactionView, transactions, transactionsById]);
+  }, [transactionView, transactions, transactionsById]);
 
   async function confirmDelete(): Promise<void> {
     if (!deleteTargetId) {
@@ -256,6 +264,7 @@ export function TransactionHistoryTable({
     symbol: string | undefined;
     priceState: ReturnType<typeof useAssetSpotPrices>[string] | undefined;
     unrealizedPnlValue: number | null;
+    pnlPercent: number | null;
     remainingDollarsValue: number | null;
     remainingClassName: string;
   } {
@@ -263,22 +272,24 @@ export function TransactionHistoryTable({
     const priceState = symbol ? pricesBySymbol[symbol.toUpperCase()] : undefined;
     const currentPriceValue =
       priceState && priceState.status === 'success' && priceState.priceUsd ? Number(priceState.priceUsd) : null;
-    const purchasePriceValue = Number(tx.unitPriceUsd);
     const quantityValue = Number(tx.netAmount);
     const isOpenBuy = tx.transactionType === 'BUY' && !tx.matched;
-    const unrealizedPnlValue =
-      isOpenBuy &&
-      currentPriceValue !== null &&
-      Number.isFinite(currentPriceValue) &&
-      Number.isFinite(purchasePriceValue) &&
-      Number.isFinite(quantityValue)
-        ? (currentPriceValue - purchasePriceValue) * quantityValue
-        : null;
     const remainingDollarsValue =
       isOpenBuy && currentPriceValue !== null && Number.isFinite(currentPriceValue) && Number.isFinite(quantityValue)
         ? currentPriceValue * quantityValue
         : null;
-    const usdInvestedValue = Number(tx.totalSpentUsd);
+    const usdInvestedValue = Number(tx.totalSpentUsd ?? NaN);
+    const unrealizedPnlValue =
+      remainingDollarsValue !== null && Number.isFinite(usdInvestedValue)
+        ? remainingDollarsValue - usdInvestedValue
+        : null;
+    const pnlPercent = transactionView === 'OPEN'
+      ? unrealizedPnlValue !== null && usdInvestedValue > 0
+        ? (unrealizedPnlValue / usdInvestedValue) * 100
+        : null
+      : tx.transactionType === 'SELL' && tx.realizedPnlPercent != null
+        ? Number(tx.realizedPnlPercent)
+        : null;
     const remainingClassName =
       remainingDollarsValue === null || !Number.isFinite(usdInvestedValue)
         ? ''
@@ -286,8 +297,10 @@ export function TransactionHistoryTable({
           ? 'pnl-positive'
           : 'pnl-negative';
 
-    return { symbol, priceState, unrealizedPnlValue, remainingDollarsValue, remainingClassName };
+    return { symbol, priceState, unrealizedPnlValue, pnlPercent, remainingDollarsValue, remainingClassName };
   }
+
+  const pnlPercentLabel = transactionView === 'OPEN' ? 'Unrealized P&L %' : 'Realized P&L %';
 
   return (
     <>
@@ -341,7 +354,11 @@ export function TransactionHistoryTable({
             </div>
           </div>
         {rowsToRender.length === 0 ? (
-          <p>{transactionView === 'MATCHED' ? 'No matched buy/sell history found.' : 'No open buy transactions.'}</p>
+          loadFailed ? null : (
+            <p>{loading ? 'Loading transactions…' : transactionView === 'MATCHED'
+              ? 'No matched buy/sell history found.'
+              : 'No open buy transactions.'}</p>
+          )
         ) : (
           <>
             <div className="table-wrap transaction-table-wrap">
@@ -357,6 +374,7 @@ export function TransactionHistoryTable({
                   {visibleColumns.includes('price') ? <th>Price</th> : null}
                   {visibleColumns.includes('currentPrice') ? <th>Current Price</th> : null}
                   {visibleColumns.includes('unrealizedPnl') ? <th>Unrealized P&L</th> : null}
+                  {visibleColumns.includes('pnlPercent') ? <th>{pnlPercentLabel}</th> : null}
                   {visibleColumns.includes('usdInvested') ? <th>USD Invested</th> : null}
                   {visibleColumns.includes('remainingDollars') ? <th>Remaining Dollars</th> : null}
                   {visibleColumns.includes('realizedPnl') ? <th>Realized PnL</th> : null}
@@ -372,7 +390,7 @@ export function TransactionHistoryTable({
               </thead>
               <tbody>
                 {rowsToRender.map(({ tx, groupClassName }) => {
-                  const { symbol, priceState, unrealizedPnlValue, remainingDollarsValue, remainingClassName } =
+                  const { symbol, priceState, unrealizedPnlValue, pnlPercent, remainingDollarsValue, remainingClassName } =
                     getRowComputedValues(tx);
                   const openAccumulationTrade =
                     tx.transactionType === 'SELL' ? openAccumulationByExitTransactionId.get(tx.id) : undefined;
@@ -420,6 +438,7 @@ export function TransactionHistoryTable({
                           )}
                         </td>
                       ) : null}
+                      {visibleColumns.includes('pnlPercent') ? <td>{renderPnlPercent(pnlPercent)}</td> : null}
                       {visibleColumns.includes('usdInvested') ? <td>{formatUsd(tx.totalSpentUsd)}</td> : null}
                       {visibleColumns.includes('remainingDollars') ? (
                         <td className={remainingClassName}>
@@ -537,7 +556,7 @@ export function TransactionHistoryTable({
             </div>
             <div className="transaction-mobile-list">
               {rowsToRender.map(({ tx, groupClassName }) => {
-                const { symbol, priceState, unrealizedPnlValue, remainingDollarsValue } = getRowComputedValues(tx);
+                const { symbol, priceState, unrealizedPnlValue, pnlPercent, remainingDollarsValue } = getRowComputedValues(tx);
                 const openAccumulationTrade =
                   tx.transactionType === 'SELL' ? openAccumulationByExitTransactionId.get(tx.id) : undefined;
                 const accumulationOpenClassName = openAccumulationTrade ? 'accumulation-open-row' : '';
@@ -705,6 +724,9 @@ export function TransactionHistoryTable({
                           </span>
                         )}
                       </p>
+                    ) : null}
+                    {visibleColumns.includes('pnlPercent') ? (
+                      <p><strong>{pnlPercentLabel}:</strong> {renderPnlPercent(pnlPercent)}</p>
                     ) : null}
                     {visibleColumns.includes('usdInvested') ? (
                       <p><strong>USD Invested:</strong> {formatUsd(tx.totalSpentUsd)}</p>

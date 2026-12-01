@@ -36,11 +36,13 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -287,6 +289,7 @@ class TransactionServiceImplTest {
         TransactionResponse response = transactionService.sell(userId, request);
 
         assertEquals(0, response.realizedPnl().compareTo(new BigDecimal("179999")));
+        assertEquals(0, response.realizedPnlPercent().compareTo(new BigDecimal("17999900")));
         assertEquals(0, calculateRemainingInvestedUsd(history).compareTo(BigDecimal.ZERO));
         assertEquals(0, calculateCurrentBalance(history).compareTo(BigDecimal.ZERO));
     }
@@ -359,6 +362,7 @@ class TransactionServiceImplTest {
         ));
 
         assertEquals(0, finalSell.realizedPnl().compareTo(new BigDecimal("-10000")));
+        assertEquals(0, finalSell.realizedPnlPercent().compareTo(new BigDecimal("-40")));
         assertEquals(0, calculateRemainingInvestedUsd(history).compareTo(BigDecimal.ZERO));
     }
 
@@ -579,7 +583,7 @@ class TransactionServiceImplTest {
     }
 
     @Test
-    void listMarksBuyAsMatchedEvenWhenSellIsOutsideCurrentPage() {
+    void openExcludesBuyMatchedToSellOutsideDateFilter() {
         UUID buyId = UUID.randomUUID();
         UUID sellId = UUID.randomUUID();
 
@@ -595,15 +599,20 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
-            .thenReturn(openTransactionsPage(0, 1, 1, buy));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null).getContent().get(0);
+        OffsetDateTime toExclusive = OffsetDateTime.parse("2026-02-13T00:00:00Z");
+        when(transactionRepository.findOpenTransactions(
+            eq(userId), eq(null), eq(null), eq(toExclusive), eq(Set.of(buyId, sellId)), any(Pageable.class)
+        )).thenReturn(openTransactionsPage(0, 1, 0));
 
-        assertEquals(true, response.matched());
-        assertEquals(sellId, response.matchedTransactionId());
+        var page = transactionService.list(
+            userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, toExclusive
+        );
+
+        assertEquals(0, page.getTotalElements());
+        assertTrue(page.getContent().isEmpty());
     }
 
     @Test
@@ -623,12 +632,10 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
-            .thenReturn(openTransactionsPage(0, 1, 1, sell));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null).getContent().get(0);
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.MATCHED, 1, null, null, null, null).getContent().get(1);
 
         assertEquals(true, response.matched());
         assertEquals(buyId, response.matchedTransactionId());
@@ -648,8 +655,8 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
-            .thenReturn(openTransactionsPage(0, 1, 1, sell));
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+            .thenReturn(openTransactionsPage(0, 1, 1, buy));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
@@ -674,8 +681,8 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
-            .thenReturn(openTransactionsPage(0, 1, 1, sell));
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+            .thenReturn(openTransactionsPage(0, 1, 1, buy));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
@@ -709,12 +716,10 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
-            .thenReturn(openTransactionsPage(0, 1, 1, sell));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buyCloser, buyFarther));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null).getContent().get(0);
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.MATCHED, 1, null, null, null, null).getContent().get(1);
 
         assertEquals(true, response.matched());
         assertEquals(buyCloserId, response.matchedTransactionId());
@@ -744,12 +749,10 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
-            .thenReturn(openTransactionsPage(0, 1, 1, sell));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buyNewer, buyOlder));
 
-        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.OPEN, 1, null, null, null, null).getContent().get(0);
+        TransactionResponse response = transactionService.list(userId, 0, 1, null, TransactionListView.MATCHED, 1, null, null, null, null).getContent().get(1);
 
         assertEquals(true, response.matched());
         assertEquals(buyOlderId, response.matchedTransactionId());
@@ -772,8 +775,8 @@ class TransactionServiceImplTest {
         sell.setAsset(asset(assetId, "BTC"));
         sell.setExchange(exchange(otherExchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
-            .thenReturn(openTransactionsPage(0, 1, 1, sell));
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
+            .thenReturn(openTransactionsPage(0, 1, 1, buy));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(sell, buy));
 
@@ -874,7 +877,7 @@ class TransactionServiceImplTest {
         offPageItem.setAsset(asset(assetId, "BTC"));
         offPageItem.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
             .thenReturn(openTransactionsPage(1, 1, 5, pageItem));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(pageItem, offPageItem));
@@ -905,6 +908,7 @@ class TransactionServiceImplTest {
             eq(null),
             eq(OffsetDateTime.parse("2026-01-01T00:00:00+02:00")),
             eq(OffsetDateTime.parse("2026-01-02T00:00:00+02:00")),
+            eq(Set.of()),
             any(Pageable.class)
         )).thenReturn(openTransactionsPage(0, 20, 1, included));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
@@ -962,7 +966,7 @@ class TransactionServiceImplTest {
         newer.setAsset(asset(assetId, "BTC"));
         newer.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
             .thenReturn(openTransactionsPage(0, 20, 2, older, newer));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(newer, older));
@@ -971,7 +975,7 @@ class TransactionServiceImplTest {
 
         assertEquals(List.of(older.getId(), newer.getId()), page.getContent().stream().map(TransactionResponse::id).toList());
         ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
-        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), pageableCaptor.capture());
+        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), pageableCaptor.capture());
         assertEquals(Sort.Direction.ASC, pageableCaptor.getValue().getSort().getOrderFor("transactionDate").getDirection());
     }
 
@@ -989,7 +993,7 @@ class TransactionServiceImplTest {
         older.setAsset(asset(assetId, "BTC"));
         older.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
             .thenReturn(openTransactionsPage(0, 20, 2, newer, older));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(newer, older));
@@ -998,7 +1002,7 @@ class TransactionServiceImplTest {
 
         assertEquals(List.of(newer.getId(), older.getId()), page.getContent().stream().map(TransactionResponse::id).toList());
         ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
-        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), pageableCaptor.capture());
+        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), pageableCaptor.capture());
         assertEquals(Sort.Direction.DESC, pageableCaptor.getValue().getSort().getOrderFor("transactionDate").getDirection());
     }
 
@@ -1010,7 +1014,7 @@ class TransactionServiceImplTest {
         first.setAsset(asset(assetId, "BTC"));
         first.setExchange(exchange(exchangeId));
 
-        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), any(Pageable.class)))
+        when(transactionRepository.findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), any(Pageable.class)))
             .thenReturn(openTransactionsPage(0, 20, 1, first));
         when(transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId))
             .thenReturn(List.of(first));
@@ -1018,7 +1022,7 @@ class TransactionServiceImplTest {
         transactionService.list(userId, 0, 20, null, TransactionListView.OPEN, 20, null, null, null, null);
 
         ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
-        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), pageableCaptor.capture());
+        verify(transactionRepository).findOpenTransactions(eq(userId), eq(null), eq(null), eq(null), eq(Set.of()), pageableCaptor.capture());
         Sort sort = pageableCaptor.getValue().getSort();
         assertEquals(Sort.Direction.ASC, sort.getOrderFor("exchange.name").getDirection());
         assertEquals(Sort.Direction.ASC, sort.getOrderFor("asset.symbol").getDirection());
