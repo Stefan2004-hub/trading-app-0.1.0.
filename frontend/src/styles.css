@@ -1188,7 +1188,7 @@ button:disabled {
 }
 
 .accumulation-reentry-row td {
-  background: #14888e;
+  background: #e8fafa;
 }
 
 .transaction-mobile-card.accumulation-open-row {
@@ -1202,8 +1202,8 @@ button:disabled {
 }
 
 .transaction-mobile-card.accumulation-reentry-row {
-  background: #14888e;
-  border-color: #a5f3fc;
+  background: #e8fafa;
+  border-color: #b7e5e3;
 }
 
 .accumulation-strategy-panel {

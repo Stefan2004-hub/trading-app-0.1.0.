@@ -32,6 +32,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -112,6 +113,7 @@ public class TransactionServiceImpl implements TransactionService {
     }
 
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<TransactionResponse> list(
         UUID userId,
         int page,
@@ -168,21 +170,22 @@ public class TransactionServiceImpl implements TransactionService {
                 Sort.Order.desc("transactionDate")
             );
         }
-        PageRequest pageRequest = PageRequest.of(page, size, sort);
+        PageRequest pageRequest = PageRequest.of(page, size, sort.and(Sort.by("id")));
+        List<Transaction> allUserTransactions = transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId);
+        Map<UUID, UUID> matchedPairs = buildMatchedPairsByTransactionId(allUserTransactions);
         Page<Transaction> openTransactionsPage = transactionRepository.findOpenTransactions(
             userId,
             searchPattern,
             dateRange.fromInclusive(),
             dateRange.toExclusive(),
+            matchedPairs.keySet(),
             pageRequest
         );
-        List<Transaction> allUserTransactions = transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId);
-        Map<UUID, UUID> matchedPairs = buildMatchedPairsByTransactionId(allUserTransactions);
         Map<UUID, TransactionAccumulationRole> accumulationRoles = buildAccumulationRolesByTransactionId(userId);
         List<TransactionResponse> content = openTransactionsPage.getContent().stream()
             .map((transaction) -> toResponse(
                 transaction,
-                matchedPairs.get(transaction.getId()),
+                null,
                 accumulationRoles.getOrDefault(transaction.getId(), TransactionAccumulationRole.NONE)
             ))
             .toList();
@@ -204,7 +207,6 @@ public class TransactionServiceImpl implements TransactionService {
             return new PageImpl<>(List.of(), PageRequest.of(page, matchedRowPageSize), 0);
         }
 
-        Map<UUID, UUID> matchedPairs = buildMatchedPairsByTransactionId(allUserTransactions);
         Map<UUID, TransactionAccumulationRole> accumulationRoles = buildAccumulationRolesByTransactionId(userId);
         List<MatchedPairGroup> allGroups = buildMatchedPairGroups(allUserTransactions, search);
 
@@ -1187,12 +1189,27 @@ public class TransactionServiceImpl implements TransactionService {
             transaction.getUnitPriceUsd(),
             transaction.getTotalSpentUsd(),
             transaction.getRealizedPnl(),
+            realizedPnlPercent(transaction),
             transaction.getTransactionDate(),
             matchedTransactionId != null,
             matchedTransactionId,
             accumulationRole != TransactionAccumulationRole.NONE,
             accumulationRole
         );
+    }
+
+    private static BigDecimal realizedPnlPercent(Transaction transaction) {
+        BigDecimal realizedPnl = transaction.getRealizedPnl();
+        BigDecimal proceeds = transaction.getTotalSpentUsd();
+        if (transaction.getTransactionType() != TransactionType.SELL || realizedPnl == null || proceeds == null) {
+            return null;
+        }
+
+        // Realized P&L is net sale proceeds minus the cost basis allocated to this sell.
+        BigDecimal soldCostBasis = proceeds.subtract(realizedPnl);
+        return soldCostBasis.signum() > 0
+            ? realizedPnl.movePointRight(2).divide(soldCostBasis, 8, RoundingMode.HALF_UP)
+            : null;
     }
 
     private record AssetExchangeKey(UUID assetId, UUID exchangeId) {

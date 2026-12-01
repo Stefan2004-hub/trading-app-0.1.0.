@@ -58,6 +58,7 @@ export type TransactionColumnKey =
   | 'price'
   | 'currentPrice'
   | 'unrealizedPnl'
+  | 'pnlPercent'
   | 'usdInvested'
   | 'remainingDollars'
   | 'realizedPnl'
@@ -78,6 +79,7 @@ export interface TransactionItem {
   unitPriceUsd: string;
   totalSpentUsd: string;
   realizedPnl: string | null;
+  realizedPnlPercent: string | null;
   transactionDate: string;
   matched: boolean;
   matchedTransactionId: string | null;

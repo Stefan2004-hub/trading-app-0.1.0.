@@ -9,11 +9,7 @@ import type {
   ExchangeOption,
   PortfolioAssetPerformance,
   PortfolioSummary,
-  SortDirection,
   TradeFormPayload,
-  TransactionItem,
-  TransactionSortBy,
-  TransactionView,
   UpdateTransactionNetAmountPayload,
   UpdateTransactionPayload
 } from '../types/trading';
@@ -22,12 +18,7 @@ import type { UserPreferences } from '../types/userPreferences';
 interface TradingState {
   assets: AssetOption[];
   exchanges: ExchangeOption[];
-  transactions: TransactionItem[];
   accumulationTrades: AccumulationTradeItem[];
-  transactionPage: number;
-  transactionPageSize: number;
-  transactionTotalPages: number;
-  transactionTotalElements: number;
   summary: PortfolioSummary | null;
   performance: PortfolioAssetPerformance[];
   assetSummary: AssetSummary[];
@@ -41,12 +32,7 @@ interface TradingState {
 const initialState: TradingState = {
   assets: [],
   exchanges: [],
-  transactions: [],
   accumulationTrades: [],
-  transactionPage: 0,
-  transactionPageSize: 20,
-  transactionTotalPages: 0,
-  transactionTotalElements: 0,
   summary: null,
   performance: [],
   assetSummary: [],
@@ -62,11 +48,10 @@ export const loadTradingBootstrap = createAsyncThunk('trading/loadBootstrap', as
     .listAccumulationTrades({ userId, status: 'OPEN', page: 0, size: 1000 })
     .then((response) => response.content)
     .catch(() => [] as AccumulationTradeItem[]);
-  const [assets, exchanges, transactionsPage, summary, performance, assetSummary, userPreferences, accumulationTrades] =
+  const [assets, exchanges, summary, performance, assetSummary, userPreferences, accumulationTrades] =
     await Promise.all([
     tradingApi.listAssets(),
     tradingApi.listExchanges(),
-    tradingApi.listTransactions({ page: 0, size: 20 }),
     tradingApi.getPortfolioSummary(),
     tradingApi.getPortfolioPerformance(),
     tradingApi.getAssetSummary(),
@@ -74,33 +59,8 @@ export const loadTradingBootstrap = createAsyncThunk('trading/loadBootstrap', as
     accumulationTradesPromise
   ]);
 
-  return { assets, exchanges, transactionsPage, summary, performance, assetSummary, userPreferences, accumulationTrades };
+  return { assets, exchanges, summary, performance, assetSummary, userPreferences, accumulationTrades };
 });
-
-export const loadTransactions = createAsyncThunk(
-  'trading/loadTransactions',
-  async ({
-    page,
-    size,
-    search,
-    view,
-    groupSize,
-    sortBy,
-    sortDirection,
-    dateFromInclusive,
-    dateToExclusive
-  }: {
-    page: number;
-    size: number;
-    search?: string;
-    view?: TransactionView;
-    groupSize?: number;
-    sortBy?: TransactionSortBy;
-    sortDirection?: SortDirection;
-    dateFromInclusive?: string;
-    dateToExclusive?: string;
-  }) => tradingApi.listTransactions({ page, size, search, view, groupSize, sortBy, sortDirection, dateFromInclusive, dateToExclusive })
-);
 
 export const submitBuyTrade = createAsyncThunk(
   'trading/submitBuy',
@@ -211,11 +171,6 @@ const tradingSlice = createSlice({
       state.bootstrapAttempted = true;
       state.assets = action.payload.assets;
       state.exchanges = action.payload.exchanges;
-      state.transactions = action.payload.transactionsPage.content;
-      state.transactionPage = action.payload.transactionsPage.number;
-      state.transactionPageSize = action.payload.transactionsPage.size;
-      state.transactionTotalPages = action.payload.transactionsPage.totalPages;
-      state.transactionTotalElements = action.payload.transactionsPage.totalElements;
       state.accumulationTrades = action.payload.accumulationTrades;
       state.summary = action.payload.summary;
       state.performance = action.payload.performance;
@@ -226,23 +181,6 @@ const tradingSlice = createSlice({
       state.loading = false;
       state.bootstrapAttempted = true;
       state.error = action.error.message ?? 'Failed to load trading data';
-    });
-
-    builder.addCase(loadTransactions.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(loadTransactions.fulfilled, (state, action) => {
-      state.loading = false;
-      state.transactions = action.payload.content;
-      state.transactionPage = action.payload.number;
-      state.transactionPageSize = action.payload.size;
-      state.transactionTotalPages = action.payload.totalPages;
-      state.transactionTotalElements = action.payload.totalElements;
-    });
-    builder.addCase(loadTransactions.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.error.message ?? 'Failed to load transactions';
     });
 
     builder.addCase(submitBuyTrade.pending, (state) => {

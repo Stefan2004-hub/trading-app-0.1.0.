@@ -3,6 +3,7 @@ package com.trading.domain.repository;
 import com.trading.domain.entity.Asset;
 import com.trading.domain.entity.Exchange;
 import com.trading.domain.entity.Transaction;
+import com.trading.domain.enums.TransactionType;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.TypedQuery;
@@ -20,6 +21,7 @@ import org.springframework.data.domain.Sort;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
@@ -33,6 +35,7 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
         String searchPattern,
         OffsetDateTime dateFromInclusive,
         OffsetDateTime dateToExclusive,
+        Set<UUID> matchedTransactionIds,
         Pageable pageable
     ) {
         CriteriaBuilder cb = entityManager.getCriteriaBuilder();
@@ -50,7 +53,8 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
             userId,
             searchPattern,
             dateFromInclusive,
-            dateToExclusive
+            dateToExclusive,
+            matchedTransactionIds
         ));
         query.orderBy(buildOrder(cb, root, assetJoin, exchangeJoin, pageable.getSort()));
 
@@ -71,7 +75,8 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
             userId,
             searchPattern,
             dateFromInclusive,
-            dateToExclusive
+            dateToExclusive,
+            matchedTransactionIds
         ));
 
         long total = entityManager.createQuery(countQuery).getSingleResult();
@@ -86,10 +91,16 @@ public class TransactionRepositoryImpl implements TransactionRepositoryCustom {
         UUID userId,
         String searchPattern,
         OffsetDateTime dateFromInclusive,
-        OffsetDateTime dateToExclusive
+        OffsetDateTime dateToExclusive,
+        Set<UUID> matchedTransactionIds
     ) {
         List<Predicate> predicates = new ArrayList<>();
         predicates.add(cb.equal(root.get("user").get("id"), userId));
+
+        predicates.add(cb.equal(root.get("transactionType"), TransactionType.BUY));
+        if (!matchedTransactionIds.isEmpty()) {
+            predicates.add(root.get("id").in(matchedTransactionIds).not());
+        }
 
         if (searchPattern != null) {
             predicates.add(cb.or(

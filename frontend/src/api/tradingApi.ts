@@ -131,7 +131,7 @@ export const tradingApi = {
     sortDirection?: SortDirection;
     dateFromInclusive?: string;
     dateToExclusive?: string;
-  }): Promise<PaginatedResponse<TransactionItem>> {
+  }, signal?: AbortSignal): Promise<PaginatedResponse<TransactionItem>> {
     const queryParams = new URLSearchParams();
     queryParams.set('page', String(params?.page ?? 0));
     queryParams.set('size', String(params?.size ?? 20));
@@ -157,7 +157,7 @@ export const tradingApi = {
       queryParams.set('dateToExclusive', params.dateToExclusive);
     }
 
-    return request<PaginatedResponse<TransactionItem>>(`/api/transactions?${queryParams.toString()}`);
+    return request<PaginatedResponse<TransactionItem>>(`/api/transactions?${queryParams.toString()}`, { signal });
   },
 
   getPortfolioSummary(): Promise<PortfolioSummary> {
