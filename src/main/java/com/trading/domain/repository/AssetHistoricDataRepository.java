@@ -17,8 +17,27 @@ public interface AssetHistoricDataRepository extends JpaRepository<AssetHistoric
     void deleteByDayDate(LocalDate dayDate);
     void deleteByDayDateAndAsset_Id(LocalDate dayDate, UUID assetId);
 
-    @Query("select max(row.dayDate) from AssetHistoricData row where row.asset.id = :assetId")
-    LocalDate findLatestDayDateByAssetId(@Param("assetId") UUID assetId);
+    @Query(
+        """
+            select max(row.dayDate)
+            from AssetHistoricData row
+            where row.asset.id = :assetId
+              and row.dayDate <= :cutoffDate
+            """
+    )
+    LocalDate findLatestDayDateByAssetIdOnOrBefore(
+        @Param("assetId") UUID assetId,
+        @Param("cutoffDate") LocalDate cutoffDate
+    );
+
+    @Query(
+        """
+            select min(row.dayDate)
+            from AssetHistoricData row
+            where row.asset.id = :assetId
+            """
+    )
+    LocalDate findEarliestDayDateByAssetId(@Param("assetId") UUID assetId);
 
     @Query(
         """

@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -34,7 +35,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class HistoricalDataServiceImpl implements HistoricalDataService {
 
     private static final Logger log = LoggerFactory.getLogger(HistoricalDataServiceImpl.class);
-    private static final int DEFAULT_LOOKBACK_DAYS = 30;
+    private static final int INITIAL_LOOKBACK_DAYS = 60;
+    private static final int RESET_LOOKBACK_DAYS = 30;
+    private static final int MAX_PROVIDER_RANGE_DAYS = 90;
+    private static final int GAP_SCAN_DAYS = 14;
     private static final long EXTREME_THROTTLE_DELAY_MS = 60000L;
 
     private final AssetRepository assetRepository;
@@ -188,7 +192,7 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         int rowsInserted = 0;
         int skippedExistingRecords = 0;
         List<SkippedAssetSyncItem> skippedAssets = new ArrayList<>();
-        LocalDate resetStartDate = syncCutoffDateUtc().minusDays(DEFAULT_LOOKBACK_DAYS - 1L);
+        LocalDate resetStartDate = syncCutoffDateUtc().minusDays(RESET_LOOKBACK_DAYS - 1L);
         for (int i = 0; i < assets.size(); i++) {
             Asset asset = assets.get(i);
             AssetSyncResult result = syncAsset(asset, resetStartDate);
@@ -218,7 +222,10 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         }
 
         LocalDate syncEndDate = syncCutoffDateUtc();
-        LocalDate latestExistingDate = assetHistoricDataRepository.findLatestDayDateByAssetId(asset.getId());
+        LocalDate latestExistingDate = assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(
+            asset.getId(),
+            syncEndDate
+        );
 
         LocalDate startDate;
         if (forcedStartDate != null) {
@@ -226,17 +233,38 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         } else if (latestExistingDate != null) {
             startDate = latestExistingDate.plusDays(1);
         } else {
-            startDate = syncEndDate.minusDays(DEFAULT_LOOKBACK_DAYS - 1L);
+            startDate = syncEndDate.minusDays(INITIAL_LOOKBACK_DAYS - 1L);
+        }
+
+        LocalDate gapScanStart = resolveGapScanStart(asset.getId(), syncEndDate, forcedStartDate);
+        if (startDate.isAfter(syncEndDate) && gapScanStart == null) {
+            return new AssetSyncResult(0, 0, null);
+        }
+
+        LocalDate existingDatesStart = startDate;
+        if (gapScanStart != null && gapScanStart.isBefore(existingDatesStart)) {
+            existingDatesStart = gapScanStart;
+        }
+        Set<LocalDate> existingDates = assetHistoricDataRepository.findExistingDayDates(
+            asset.getId(),
+            existingDatesStart,
+            syncEndDate
+        );
+
+        if (gapScanStart != null) {
+            LocalDate earliestMissingDate = findFirstMissingDate(gapScanStart, syncEndDate, existingDates);
+            if (earliestMissingDate != null && earliestMissingDate.isBefore(startDate)) {
+                startDate = earliestMissingDate;
+            }
         }
 
         if (startDate.isAfter(syncEndDate)) {
             return new AssetSyncResult(0, 0, null);
         }
 
-        Set<LocalDate> existingDates = assetHistoricDataRepository.findExistingDayDates(asset.getId(), startDate, syncEndDate);
         List<CoinGeckoClient.CoinGeckoDailyQuote> quotes;
         try {
-            quotes = coinGeckoClient.fetchDailyQuotes(coinId, startDate, syncEndDate);
+            quotes = fetchDailyQuotesInIntradayRanges(coinId, startDate, syncEndDate);
         } catch (ResponseStatusException ex) {
             if (ex.getStatusCode().value() == 429) {
                 throw ex;
@@ -248,6 +276,11 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         int existingRowsSkipped = 0;
         for (CoinGeckoClient.CoinGeckoDailyQuote quote : quotes) {
             if (quote.dayDate().isBefore(startDate) || quote.dayDate().isAfter(syncEndDate)) {
+                continue;
+            }
+            // A day is not a completed close until CoinGecko has published its closing sample.
+            // The gap scan re-requests recent missing days on later refreshes.
+            if (!quote.complete()) {
                 continue;
             }
             if (existingDates.contains(quote.dayDate())) {
@@ -270,8 +303,56 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         return new AssetSyncResult(rowsToInsert.size(), existingRowsSkipped, null);
     }
 
+    private LocalDate resolveGapScanStart(UUID assetId, LocalDate syncEndDate, LocalDate forcedStartDate) {
+        if (forcedStartDate != null) {
+            return null;
+        }
+
+        LocalDate firstStoredDate = assetHistoricDataRepository.findEarliestDayDateByAssetId(assetId);
+        if (firstStoredDate == null) {
+            return null;
+        }
+
+        LocalDate windowStart = syncEndDate.minusDays(GAP_SCAN_DAYS - 1L);
+        LocalDate scanStart = windowStart.isBefore(firstStoredDate) ? firstStoredDate : windowStart;
+        return scanStart.isAfter(syncEndDate) ? null : scanStart;
+    }
+
+    private static LocalDate findFirstMissingDate(LocalDate startDate, LocalDate endDate, Set<LocalDate> existingDates) {
+        for (LocalDate date = startDate; !date.isAfter(endDate); date = date.plusDays(1)) {
+            if (!existingDates.contains(date)) {
+                return date;
+            }
+        }
+        return null;
+    }
+
+    private List<CoinGeckoClient.CoinGeckoDailyQuote> fetchDailyQuotesInIntradayRanges(
+        String coinId,
+        LocalDate startDate,
+        LocalDate endDate
+    ) {
+        // CoinGecko falls back to one daily sample at 00:00 UTC for ranges longer than 90 days,
+        // which cannot provide a closing sample. Keep catch-up requests inside the intraday window.
+        List<CoinGeckoClient.CoinGeckoDailyQuote> quotes = new ArrayList<>();
+        LocalDate chunkStartDate = startDate;
+        while (!chunkStartDate.isAfter(endDate)) {
+            LocalDate chunkEndDate = chunkStartDate.plusDays(MAX_PROVIDER_RANGE_DAYS - 1L);
+            if (chunkEndDate.isAfter(endDate)) {
+                chunkEndDate = endDate;
+            }
+            quotes.addAll(coinGeckoClient.fetchDailyQuotes(coinId, chunkStartDate, chunkEndDate));
+            chunkStartDate = chunkEndDate.plusDays(1);
+        }
+        return quotes;
+    }
+
     private LocalDate syncCutoffDateUtc() {
-        return LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        return syncCutoffDateUtc(Instant.now());
+    }
+
+    static LocalDate syncCutoffDateUtc(Instant now) {
+        return LocalDate.ofInstant(now, ZoneOffset.UTC).minusDays(1);
     }
 
     private boolean sleepExtremeThrottle(String assetSymbol) {

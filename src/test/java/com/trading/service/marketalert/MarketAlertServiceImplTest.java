@@ -26,12 +26,14 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -175,10 +177,35 @@ class MarketAlertServiceImplTest {
     }
 
     @Test
+    void scanSkipsAssetsWithFewerThanFifteenEligibleCloses() {
+        when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId))
+            .thenReturn(buildRowsWithCloses(List.of(
+                100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87
+            )));
+
+        MarketScanResponse response = marketAlertService.scan(userId);
+
+        assertEquals(0, response.snapshotsUpdated());
+        assertEquals(0, response.alertsCreated());
+    }
+
+    @Test
+    void scanStoresNullMomentumWhenExactlyFifteenClosesAreAvailable() {
+        when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId))
+            .thenReturn(buildBuySignalRows());
+
+        marketAlertService.scan(userId);
+
+        ArgumentCaptor<List<MarketSnapshotDTO>> captor = ArgumentCaptor.forClass(List.class);
+        verify(cache).put(any(), captor.capture());
+        assertNull(captor.getValue().get(0).momentum());
+    }
+
+    @Test
     void scanStoresMomentumAsUpWhenCurrentRsiIsHigherThanYesterday() {
         when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId))
             .thenReturn(buildRowsWithCloses(List.of(
-                100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 120
+                100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 120, 121
             )));
 
         marketAlertService.scan(userId);
@@ -192,7 +219,7 @@ class MarketAlertServiceImplTest {
     void scanStoresMomentumAsDownWhenCurrentRsiIsLowerThanYesterday() {
         when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId))
             .thenReturn(buildRowsWithCloses(List.of(
-                100, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 90
+                100, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 90, 80
             )));
 
         marketAlertService.scan(userId);
@@ -206,7 +233,7 @@ class MarketAlertServiceImplTest {
     void scanStoresMomentumAsFlatWhenCurrentRsiMatchesYesterday() {
         when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId))
             .thenReturn(buildRowsWithCloses(List.of(
-                100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100
+                100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100
             )));
 
         marketAlertService.scan(userId);
@@ -217,24 +244,137 @@ class MarketAlertServiceImplTest {
     }
 
     @Test
-    void calculateRSIReturnsHundredWhenAverageLossIsZero() {
-        List<AssetHistoricData> rows = new ArrayList<>();
-        LocalDate startDate = LocalDate.of(2026, 1, 1);
+    void calculateWilderRsiMatchesKnownSeries() {
+        List<AssetHistoricData> rows = buildRowsWithCloses(List.of(
+            4434, 4409, 4415, 4361, 4433, 4483, 4510, 4542, 4584, 4608, 4589, 4603, 4561, 4628, 4628, 4600
+        ));
 
-        for (int i = 0; i < 14; i++) {
-            BigDecimal close = new BigDecimal(100 + i);
-            rows.add(row(startDate.plusDays(i), close.add(BigDecimal.ONE), close.subtract(BigDecimal.ONE), close));
-        }
+        List<BigDecimal> rsiValues = MarketAlertServiceImpl.calculateWilderRsiSeries(14, rows);
 
-        BigDecimal rsi = MarketAlertServiceImpl.calculateRSI(14, rows);
+        assertEquals(2, rsiValues.size());
+        assertEquals(70.4641, rsiValues.get(0).doubleValue(), 0.0001);
+        assertEquals(66.2496, rsiValues.get(1).doubleValue(), 0.0001);
+    }
 
-        assertTrue(rsi.compareTo(new BigDecimal("100")) == 0);
+    @Test
+    void calculateWilderRsiReturnsHundredForGainsOnly() {
+        assertEquals(new BigDecimal("100"), lastWilderRsi(List.of(
+            100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114
+        )));
+    }
+
+    @Test
+    void calculateWilderRsiReturnsZeroForLossesOnly() {
+        assertEquals(new BigDecimal("0"), lastWilderRsi(List.of(
+            114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100
+        )));
+    }
+
+    @Test
+    void calculateWilderRsiReturnsFiftyForFlatPrices() {
+        assertEquals(new BigDecimal("50"), lastWilderRsi(List.of(
+            100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100
+        )));
+    }
+
+    @Test
+    void signalThresholdsCompareUnroundedRsiValues() {
+        assertEquals(
+            MarketAlertType.BUY,
+            MarketAlertServiceImpl.resolveSignalType(new BigDecimal("29.99996"), new BigDecimal("19.99996"))
+        );
+        assertNull(MarketAlertServiceImpl.resolveSignalType(new BigDecimal("30.00000"), new BigDecimal("19.99996")));
+        assertEquals(
+            MarketAlertType.SELL,
+            MarketAlertServiceImpl.resolveSignalType(new BigDecimal("70.00004"), new BigDecimal("80.00004"))
+        );
+        assertNull(MarketAlertServiceImpl.resolveSignalType(new BigDecimal("70.00000"), new BigDecimal("80.00004")));
+    }
+
+    @Test
+    void scanIgnoresStoredCurrentDayRowAndUsesLatestCompletedRowDate() {
+        LocalDate cutoff = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        List<AssetHistoricData> rows = buildRowsWithClosesEndingOn(cutoff, buySignalCloses());
+        rows.add(row(cutoff.plusDays(1), new BigDecimal("2"), new BigDecimal("1"), new BigDecimal("1")));
+        when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId)).thenReturn(rows);
+
+        marketAlertService.scan(userId);
+
+        ArgumentCaptor<List<MarketSnapshotDTO>> captor = ArgumentCaptor.forClass(List.class);
+        verify(cache).put(any(), captor.capture());
+        assertEquals(cutoff, captor.getValue().get(0).lastUpdatedDate());
+        verify(marketAlertRepository).existsByUser_IdAndAsset_IdAndAlertTypeAndStrategyTypeAndTriggerDate(
+            userId,
+            assetId,
+            MarketAlertType.BUY,
+            MarketAlertStrategyType.FIXED_14D,
+            cutoff
+        );
+    }
+
+    @Test
+    void scanUsesLastCompletedRowForSnapshotAndAlertDateWhileYesterdayIsIncomplete() {
+        LocalDate cutoff = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        LocalDate lastCompletedDate = cutoff.minusDays(1);
+        when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId))
+            .thenReturn(buildRowsWithClosesEndingOn(lastCompletedDate, buySignalCloses()));
+
+        marketAlertService.scan(userId);
+
+        ArgumentCaptor<List<MarketSnapshotDTO>> captor = ArgumentCaptor.forClass(List.class);
+        verify(cache).put(any(), captor.capture());
+        assertEquals(lastCompletedDate, captor.getValue().get(0).lastUpdatedDate());
+        verify(marketAlertRepository).existsByUser_IdAndAsset_IdAndAlertTypeAndStrategyTypeAndTriggerDate(
+            userId,
+            assetId,
+            MarketAlertType.BUY,
+            MarketAlertStrategyType.FIXED_14D,
+            lastCompletedDate
+        );
+    }
+
+    @Test
+    void scanUsesLatestDateAfterEarlierDateIsBackfilled() {
+        LocalDate cutoff = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        LocalDate backfilledDate = cutoff.minusDays(1);
+        List<AssetHistoricData> rows = buildRowsWithClosesEndingOn(cutoff, buySignalCloses());
+        when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId)).thenReturn(rows);
+
+        marketAlertService.scan(userId);
+
+        ArgumentCaptor<List<MarketSnapshotDTO>> snapshotsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(cache).put(any(), snapshotsCaptor.capture());
+        assertEquals(cutoff, snapshotsCaptor.getValue().get(0).lastUpdatedDate());
+
+        ArgumentCaptor<MarketAlert> alertCaptor = ArgumentCaptor.forClass(MarketAlert.class);
+        verify(marketAlertRepository, times(2)).save(alertCaptor.capture());
+        assertTrue(alertCaptor.getAllValues().stream().allMatch(alert -> cutoff.equals(alert.getTriggerDate())));
+        assertTrue(alertCaptor.getAllValues().stream().noneMatch(alert -> backfilledDate.equals(alert.getTriggerDate())));
+    }
+
+    @Test
+    void cutoffDateUsesUtcAroundMidnight() {
+        assertEquals(
+            LocalDate.of(2026, 11, 29),
+            MarketAlertServiceImpl.cutoffDateUtc(java.time.Instant.parse("2026-11-30T23:30:00Z"))
+        );
+        assertEquals(
+            LocalDate.of(2026, 11, 30),
+            MarketAlertServiceImpl.cutoffDateUtc(java.time.Instant.parse("2026-12-01T00:30:00Z"))
+        );
+    }
+
+    private static BigDecimal lastWilderRsi(List<Integer> closes) {
+        List<BigDecimal> rsiValues = MarketAlertServiceImpl.calculateWilderRsiSeries(14, buildRowsWithCloses(closes));
+        return rsiValues.get(rsiValues.size() - 1);
     }
 
     private static List<AssetHistoricData> buildBuySignalRows() {
-        List<AssetHistoricData> rows = new ArrayList<>();
-        LocalDate startDate = LocalDate.of(2026, 1, 1);
-        List<BigDecimal> closes = List.of(
+        return buildRowsWithClosesEndingOn(LocalDate.of(2026, 1, 15), buySignalCloses());
+    }
+
+    private static List<BigDecimal> buySignalCloses() {
+        return List.of(
             new BigDecimal("100"),
             new BigDecimal("101"),
             new BigDecimal("97"),
@@ -248,9 +388,14 @@ class MarketAlertServiceImplTest {
             new BigDecimal("73"),
             new BigDecimal("70"),
             new BigDecimal("67"),
-            new BigDecimal("64")
+            new BigDecimal("64"),
+            new BigDecimal("61")
         );
+    }
 
+    private static List<AssetHistoricData> buildRowsWithClosesEndingOn(LocalDate endDate, List<BigDecimal> closes) {
+        List<AssetHistoricData> rows = new ArrayList<>();
+        LocalDate startDate = endDate.minusDays(closes.size() - 1L);
         for (int i = 0; i < closes.size(); i++) {
             BigDecimal close = closes.get(i);
             rows.add(row(startDate.plusDays(i), close.add(BigDecimal.ONE), close.subtract(BigDecimal.ONE), close));

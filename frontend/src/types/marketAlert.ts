@@ -30,5 +30,5 @@ export interface MarketSnapshotItem {
   currentRsi: string;
   currentStoch: string;
   lastUpdatedDate: string;
-  momentum: 'UP' | 'DOWN' | 'FLAT';
+  momentum: 'UP' | 'DOWN' | 'FLAT' | null;
 }
