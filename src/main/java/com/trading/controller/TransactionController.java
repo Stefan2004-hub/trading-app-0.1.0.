@@ -61,13 +61,14 @@ public class TransactionController {
         OffsetDateTime dateFromInclusive,
         @RequestParam(name = "dateToExclusive", required = false)
         @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
-        OffsetDateTime dateToExclusive
+        OffsetDateTime dateToExclusive,
+        @RequestParam(name = "assetSymbol", required = false) String assetSymbol
     ) {
         UUID userId = currentUserProvider.getCurrentUserId();
         int resolvedGroupSize = groupSize == null ? size : groupSize;
         return ResponseEntity.ok(transactionService.list(
             userId, page, size, search, view, resolvedGroupSize, sortBy, sortDirection, dateFromInclusive,
-            dateToExclusive
+            dateToExclusive, assetSymbol
         ));
     }
 

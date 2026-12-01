@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { AppHeader } from '../components/AppHeader';
 import { BuyTransactionModal } from '../components/BuyTransactionModal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -127,7 +128,12 @@ export function TransactionsPage(): JSX.Element {
   }>({
     accumulationTradeId: null
   });
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedAssetSymbol = searchParams.get('assetSymbol');
+  const [search, setSearch] = useState(() => ({
+    term: linkedAssetSymbol ?? '',
+    assetSymbol: linkedAssetSymbol ?? undefined
+  }));
   const [currentPage, setCurrentPage] = useState(0);
   const [pageSize, setPageSize] = useState(defaultPageSize);
   const [transactionView, setTransactionView] = useState<TransactionView>('OPEN');
@@ -159,10 +165,20 @@ export function TransactionsPage(): JSX.Element {
     void dispatch(loadTradingBootstrap(authUserId));
   }, [authUserId, bootstrapAttempted, dispatch, loading]);
 
+  useEffect(() => {
+    if (linkedAssetSymbol === null) return;
+
+    // Keep the dashboard's filter on this visit only, including when using browser Back.
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('assetSymbol');
+    setSearchParams(nextParams, { replace: true });
+  }, [linkedAssetSymbol, searchParams, setSearchParams]);
+
   const transactionQuery = useMemo(() => ({
     page: currentPage,
     size: pageSize,
-    search: searchTerm.trim(),
+    search: search.assetSymbol === undefined ? search.term.trim() : undefined,
+    assetSymbol: search.assetSymbol,
     view: transactionView,
     groupSize: transactionView === 'MATCHED' ? pageSize : undefined,
     sortBy,
@@ -170,7 +186,7 @@ export function TransactionsPage(): JSX.Element {
     dateFromInclusive,
     dateToExclusive,
     userId: authUserId
-  }), [currentPage, pageSize, searchTerm, transactionView, sortBy, sortDirection, dateFromInclusive, dateToExclusive, authUserId]);
+  }), [currentPage, pageSize, search, transactionView, sortBy, sortDirection, dateFromInclusive, dateToExclusive, authUserId]);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [transactionResult, setTransactionResult] = useState<{
     query: typeof transactionQuery;
@@ -393,9 +409,9 @@ export function TransactionsPage(): JSX.Element {
             className="search-input"
             type="search"
             placeholder="e.g. BTC, AAPL, Binance, Nasdaq"
-            value={searchTerm}
+            value={search.term}
             onChange={(event) => {
-              setSearchTerm(event.target.value);
+              setSearch({ term: event.target.value, assetSymbol: undefined });
               setCurrentPage(0);
             }}
           />

@@ -67,28 +67,6 @@ public class TransactionServiceImpl implements TransactionService {
     private static final BigDecimal MATCH_EPSILON = new BigDecimal("0.000000000001");
     private static final BigDecimal MATCH_RELATIVE_EPSILON = new BigDecimal("0.000001");
     private static final DateTimeFormatter FILE_TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
-    private static final Comparator<MatchedPairGroup> MATCHED_PAIR_GROUP_COMPARATOR = (left, right) -> {
-        OffsetDateTime leftDate = left.latestDate();
-        OffsetDateTime rightDate = right.latestDate();
-        if (leftDate == null && rightDate != null) {
-            return 1;
-        }
-        if (leftDate != null && rightDate == null) {
-            return -1;
-        }
-        if (leftDate != null) {
-            int byDateDesc = rightDate.compareTo(leftDate);
-            if (byDateDesc != 0) {
-                return byDateDesc;
-            }
-        }
-        int byBuyId = left.buy().getId().compareTo(right.buy().getId());
-        if (byBuyId != 0) {
-            return byBuyId;
-        }
-        return left.sell().getId().compareTo(right.sell().getId());
-    };
-
     private final TransactionRepository transactionRepository;
     private final AccumulationTradeRepository accumulationTradeRepository;
     private final UserRepository userRepository;
@@ -124,7 +102,8 @@ public class TransactionServiceImpl implements TransactionService {
         String sortBy,
         String sortDirection,
         OffsetDateTime dateFromInclusive,
-        OffsetDateTime dateToExclusive
+        OffsetDateTime dateToExclusive,
+        String assetSymbol
     ) {
         Objects.requireNonNull(userId, "userId is required");
         Objects.requireNonNull(view, "view is required");
@@ -143,11 +122,15 @@ public class TransactionServiceImpl implements TransactionService {
             throw new IllegalArgumentException("dateFromInclusive must be before dateToExclusive");
         }
         DateRange dateRange = new DateRange(dateFromInclusive, dateToExclusive);
+        String exactAssetSymbol = normalizeSearch(assetSymbol);
+        if (exactAssetSymbol != null) {
+            exactAssetSymbol = exactAssetSymbol.toUpperCase(Locale.ROOT);
+        }
         if (view == TransactionListView.MATCHED) {
-            return listMatched(userId, page, groupSize, search, sortByDate, asc, dateRange);
+            return listMatched(userId, page, groupSize, search, sortByDate, asc, dateRange, exactAssetSymbol);
         }
 
-        return listOpen(userId, page, size, search, sortByDate, asc, dateRange);
+        return listOpen(userId, page, size, search, sortByDate, asc, dateRange, exactAssetSymbol);
     }
 
     private Page<TransactionResponse> listOpen(
@@ -157,12 +140,14 @@ public class TransactionServiceImpl implements TransactionService {
         String search,
         boolean sortByDate,
         boolean asc,
-        DateRange dateRange
+        DateRange dateRange,
+        String exactAssetSymbol
     ) {
         String searchPattern = toSearchPattern(search);
         Sort sort;
         if (sortByDate) {
-            sort = Sort.by(asc ? Sort.Order.asc("transactionDate") : Sort.Order.desc("transactionDate"));
+            Sort.Order dateOrder = asc ? Sort.Order.asc("transactionDate") : Sort.Order.desc("transactionDate");
+            sort = Sort.by(dateOrder.nullsLast());
         } else {
             sort = Sort.by(
                 Sort.Order.asc("exchange.name"),
@@ -179,7 +164,8 @@ public class TransactionServiceImpl implements TransactionService {
             dateRange.fromInclusive(),
             dateRange.toExclusive(),
             matchedPairs.keySet(),
-            pageRequest
+            pageRequest,
+            exactAssetSymbol
         );
         Map<UUID, TransactionAccumulationRole> accumulationRoles = buildAccumulationRolesByTransactionId(userId);
         List<TransactionResponse> content = openTransactionsPage.getContent().stream()
@@ -199,7 +185,8 @@ public class TransactionServiceImpl implements TransactionService {
         String search,
         boolean sortByDate,
         boolean asc,
-        DateRange dateRange
+        DateRange dateRange,
+        String exactAssetSymbol
     ) {
         int matchedRowPageSize = groupSize * 2;
         List<Transaction> allUserTransactions = transactionRepository.findAllByUser_IdOrderByTransactionDateDesc(userId);
@@ -208,7 +195,7 @@ public class TransactionServiceImpl implements TransactionService {
         }
 
         Map<UUID, TransactionAccumulationRole> accumulationRoles = buildAccumulationRolesByTransactionId(userId);
-        List<MatchedPairGroup> allGroups = buildMatchedPairGroups(allUserTransactions, search);
+        List<MatchedPairGroup> allGroups = buildMatchedPairGroups(allUserTransactions, search, exactAssetSymbol);
 
         List<MatchedPairGroup> filteredGroups;
         if (dateRange.hasBounds()) {
@@ -226,9 +213,7 @@ public class TransactionServiceImpl implements TransactionService {
             filteredGroups = allGroups;
         }
 
-        if (sortByDate) {
-            filteredGroups.sort(matchedPairGroupComparator(asc));
-        }
+        filteredGroups.sort(matchedPairGroupComparator(sortByDate && asc));
 
         int totalGroups = filteredGroups.size();
         int fromIndex = page * groupSize;
@@ -267,19 +252,13 @@ public class TransactionServiceImpl implements TransactionService {
     }
 
     private static Comparator<MatchedPairGroup> matchedPairGroupComparator(boolean asc) {
-        return (left, right) -> {
-            OffsetDateTime leftDate = left.latestDate();
-            OffsetDateTime rightDate = right.latestDate();
-            if (leftDate == null && rightDate != null) return asc ? -1 : 1;
-            if (leftDate != null && rightDate == null) return asc ? 1 : -1;
-            if (leftDate != null) {
-                int dateComparison = asc ? leftDate.compareTo(rightDate) : rightDate.compareTo(leftDate);
-                if (dateComparison != 0) {
-                    return dateComparison;
-                }
-            }
-            return MATCHED_PAIR_GROUP_COMPARATOR.compare(left, right);
-        };
+        Comparator<OffsetDateTime> chronology = OffsetDateTime.timeLineOrder();
+        if (!asc) {
+            chronology = chronology.reversed();
+        }
+        return Comparator.comparing(MatchedPairGroup::latestDate, Comparator.nullsLast(chronology))
+            .thenComparing(group -> group.buy().getId())
+            .thenComparing(group -> group.sell().getId());
     }
 
     private record DateRange(OffsetDateTime fromInclusive, OffsetDateTime toExclusive) {
@@ -468,7 +447,8 @@ public class TransactionServiceImpl implements TransactionService {
             return new CleanHistoryBackup(fileContent, cleanHistoryFileName());
         }
 
-        List<MatchedPairGroup> matchedGroups = buildMatchedPairGroups(allUserTransactions, null);
+        List<MatchedPairGroup> matchedGroups = buildMatchedPairGroups(allUserTransactions, null, null);
+        matchedGroups.sort(matchedPairGroupComparator(false));
         if (matchedGroups.isEmpty()) {
             byte[] fileContent = createCleanHistoryWorkbook(List.of(), List.of());
             return new CleanHistoryBackup(fileContent, cleanHistoryFileName());
@@ -865,7 +845,11 @@ public class TransactionServiceImpl implements TransactionService {
         return new AmountState(netAmount, proceedsUsd);
     }
 
-    private static List<MatchedPairGroup> buildMatchedPairGroups(List<Transaction> allUserTransactions, String search) {
+    private static List<MatchedPairGroup> buildMatchedPairGroups(
+        List<Transaction> allUserTransactions,
+        String search,
+        String exactAssetSymbol
+    ) {
         Map<UUID, UUID> matchedPairs = buildMatchedPairsByTransactionId(allUserTransactions);
         Map<UUID, Transaction> transactionsById = new HashMap<>();
         for (Transaction transaction : allUserTransactions) {
@@ -894,6 +878,10 @@ public class TransactionServiceImpl implements TransactionService {
                 continue;
             }
 
+            if (exactAssetSymbol != null && !exactAssetSymbol.equalsIgnoreCase(buy.getAsset().getSymbol())) {
+                continue;
+            }
+
             if (normalizedSearch != null
                 && !matchesSearch(buy, normalizedSearch)
                 && !matchesSearch(sell, normalizedSearch)) {
@@ -905,7 +893,6 @@ public class TransactionServiceImpl implements TransactionService {
             groups.add(new MatchedPairGroup(buy, sell));
         }
 
-        groups.sort(MATCHED_PAIR_GROUP_COMPARATOR);
         return groups;
     }
 
