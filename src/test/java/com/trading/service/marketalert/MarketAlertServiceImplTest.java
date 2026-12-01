@@ -165,7 +165,7 @@ class MarketAlertServiceImplTest {
     @Test
     void listTechnicalSummaryReturnsCachedSnapshots() {
         List<MarketSnapshotDTO> cached = List.of(
-            new MarketSnapshotDTO("Bitcoin", "BTC", new BigDecimal("30.0000"), new BigDecimal("20.0000"), LocalDate.of(2026, 2, 22), "UP")
+            new MarketSnapshotDTO("Bitcoin", "BTC", new BigDecimal("30.0000"), new BigDecimal("20.0000"), null, null, LocalDate.of(2026, 2, 22), "UP")
         );
         Cache.ValueWrapper wrapper = () -> cached;
         when(cache.get("GLOBAL")).thenReturn(wrapper);
@@ -199,6 +199,60 @@ class MarketAlertServiceImplTest {
         ArgumentCaptor<List<MarketSnapshotDTO>> captor = ArgumentCaptor.forClass(List.class);
         verify(cache).put(any(), captor.capture());
         assertNull(captor.getValue().get(0).momentum());
+    }
+
+    @Test
+    void scanMakesStochasticAveragesAvailableAtSixteenAndEighteenRecords() {
+        for (int count = 15; count <= 18; count++) {
+            List<AssetHistoricData> rows = new ArrayList<>();
+            LocalDate start = LocalDate.of(2026, 1, 1);
+            for (int i = 0; i < count; i++) {
+                rows.add(row(start.plusDays(i), new BigDecimal("100"), BigDecimal.ZERO, BigDecimal.valueOf(10L + i)));
+            }
+            when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId)).thenReturn(rows);
+            marketAlertService.scan(userId);
+        }
+
+        ArgumentCaptor<List<MarketSnapshotDTO>> captor = ArgumentCaptor.forClass(List.class);
+        verify(cache, times(4)).put(any(), captor.capture());
+        List<List<MarketSnapshotDTO>> scans = captor.getAllValues();
+        assertEquals(new BigDecimal("24.0000"), scans.get(0).get(0).currentStoch());
+        assertNull(scans.get(0).get(0).currentSmoothedStoch());
+        assertNull(scans.get(0).get(0).currentStochD());
+        assertEquals(new BigDecimal("24.0000"), scans.get(1).get(0).currentSmoothedStoch());
+        assertNull(scans.get(1).get(0).currentStochD());
+        assertEquals(new BigDecimal("25.0000"), scans.get(2).get(0).currentSmoothedStoch());
+        assertNull(scans.get(2).get(0).currentStochD());
+        assertEquals(new BigDecimal("26.0000"), scans.get(3).get(0).currentSmoothedStoch());
+        assertEquals(new BigDecimal("25.0000"), scans.get(3).get(0).currentStochD());
+    }
+
+    @Test
+    void scanUsesEachRawReadingOwnWindowAndPersistsRawKForSell() {
+        List<AssetHistoricData> rows = buildRowsWithCloses(List.of(
+            100, 101, 102, 103, 104, 105, 106, 107, 108,
+            109, 110, 111, 112, 113, 114, 115, 116, 117
+        ));
+        rows.get(3).setHighPrice(new BigDecimal("1000"));
+        when(assetHistoricDataRepository.findAllByAsset_IdOrderByDayDateAsc(assetId)).thenReturn(rows);
+
+        MarketScanResponse response = marketAlertService.scan(userId);
+
+        assertEquals(2, response.alertsCreated());
+        assertEquals(1, response.fixedAlertsCreated());
+        assertEquals(1, response.dynamicAlertsCreated());
+        ArgumentCaptor<List<MarketSnapshotDTO>> snapshots = ArgumentCaptor.forClass(List.class);
+        verify(cache).put(any(), snapshots.capture());
+        MarketSnapshotDTO snapshot = snapshots.getValue().get(0);
+        assertEquals(new BigDecimal("100.0000"), snapshot.currentRsi());
+        assertEquals(new BigDecimal("93.3333"), snapshot.currentStoch());
+        assertEquals(new BigDecimal("32.1499"), snapshot.currentSmoothedStoch());
+        assertEquals(new BigDecimal("11.7542"), snapshot.currentStochD());
+
+        ArgumentCaptor<MarketAlert> alerts = ArgumentCaptor.forClass(MarketAlert.class);
+        verify(marketAlertRepository, times(2)).save(alerts.capture());
+        assertTrue(alerts.getAllValues().stream().allMatch(alert -> alert.getAlertType() == MarketAlertType.SELL));
+        assertTrue(alerts.getAllValues().stream().allMatch(alert -> new BigDecimal("93.3333").equals(alert.getStochValue())));
     }
 
     @Test

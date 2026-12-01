@@ -38,7 +38,7 @@ class MarketAlertControllerTest {
     @Test
     void listSummaryReturnsServiceData() {
         List<MarketSnapshotDTO> snapshots = List.of(
-            new MarketSnapshotDTO("Bitcoin", "BTC", new BigDecimal("28.1234"), new BigDecimal("19.1000"), LocalDate.of(2026, 2, 22), "UP")
+            new MarketSnapshotDTO("Bitcoin", "BTC", new BigDecimal("28.1234"), new BigDecimal("19.1000"), null, null, LocalDate.of(2026, 2, 22), "UP")
         );
         when(marketAlertService.listTechnicalSummary()).thenReturn(snapshots);
 

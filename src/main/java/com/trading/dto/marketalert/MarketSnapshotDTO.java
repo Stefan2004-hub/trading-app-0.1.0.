@@ -8,6 +8,8 @@ public record MarketSnapshotDTO(
     String symbol,
     BigDecimal currentRsi,
     BigDecimal currentStoch,
+    BigDecimal currentSmoothedStoch,
+    BigDecimal currentStochD,
     LocalDate lastUpdatedDate,
     String momentum
 ) {
