@@ -1,13 +1,12 @@
 import { useMemo } from 'react';
 import { useAssetSpotPrices } from '../hooks/useAssetSpotPrices';
 import type { AssetPriceState } from '../hooks/useAssetSpotPrices';
-import type { AssetSummary, DashboardGroupingMode, PortfolioAssetPerformance, PortfolioSummary } from '../types/trading';
+import type { AssetSummary, DashboardGroupingMode, PortfolioAssetPerformance } from '../types/trading';
 import { formatNumber, formatUsd } from '../utils/format';
 
 interface OpenPortfolioSectionProps {
   assetSummary: AssetSummary[];
   performance: PortfolioAssetPerformance[];
-  summary: PortfolioSummary | null;
   groupingMode: DashboardGroupingMode;
 }
 
@@ -15,30 +14,21 @@ function formatPercent(value: number): string {
   return `${formatNumber(value.toFixed(2))}%`;
 }
 
-type PercentValue = number | string | null | undefined;
+function spotUnrealizedPercent(marketValue: number | null, remainingBasis: number): number | null {
+  if (marketValue === null || !Number.isFinite(marketValue) || !Number.isFinite(remainingBasis) || remainingBasis <= 0) {
+    return null;
+  }
+  return ((marketValue - remainingBasis) / remainingBasis) * 100;
+}
 
-function displayUnrealizedPercent(value: PercentValue): { text: string; className: string } {
-  if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
-    return { text: '—', className: '' };
-  }
-  if (typeof value === 'string' && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim())) {
-    return { text: '—', className: '' };
-  }
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) {
+function displayUnrealizedPercent(value: number | null): { text: string; className: string } {
+  if (value === null || !Number.isFinite(value)) {
     return { text: '—', className: '' };
   }
   return {
-    text: `${new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(numeric)}%`,
-    className: numeric > 0 ? 'pnl-positive' : numeric < 0 ? 'pnl-negative' : ''
+    text: `${new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}%`,
+    className: value > 0 ? 'pnl-positive' : value < 0 ? 'pnl-negative' : ''
   };
-}
-
-function groupedUnrealizedPercent(
-  values: Record<string, number | string | null> | null | undefined,
-  key: string
-): PercentValue {
-  return values && Object.prototype.hasOwnProperty.call(values, key) ? values[key] : undefined;
 }
 
 interface BasePerformanceRow {
@@ -68,7 +58,7 @@ interface ExchangeViewRow {
   portfolioPercent: number | null;
 }
 
-export function OpenPortfolioSection({ assetSummary, performance, summary, groupingMode }: OpenPortfolioSectionProps): JSX.Element {
+export function OpenPortfolioSection({ assetSummary, performance, groupingMode }: OpenPortfolioSectionProps): JSX.Element {
   const assetNameBySymbol = useMemo(() => {
     const map = new Map<string, string>();
     for (const row of assetSummary) {
@@ -281,7 +271,7 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
       : globalMarketValue >= totalInvested
         ? 'pnl-positive'
         : 'pnl-negative';
-  const portfolioUnrealizedPercent = displayUnrealizedPercent(summary?.totalUnrealizedPnlPercent);
+  const portfolioUnrealizedPercent = displayUnrealizedPercent(spotUnrealizedPercent(globalMarketValue, totalInvested));
 
   return (
     <section className="history-panel history-panel-prominent">
@@ -311,7 +301,7 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
         </div>
       </div>
       <p id="win-loss-explanation" className="portfolio-metric-explanation">
-        Unrealized P&amp;L % divides open holdings’ unrealized profit or loss by their remaining cost basis. It uses the latest recorded transaction price, or the average buy price when no transaction price is available. Market Value uses spot prices, so calculating a percentage from the displayed Market Value may give a different result.
+        Unrealized P&amp;L % compares the displayed spot market value with the remaining cost basis. Values are calculated before rounding the displayed dollar amounts.
       </p>
 
       {groupingMode === 'ASSET' && assetRows.length === 0 ? <p>No portfolio history yet.</p> : null}
@@ -340,7 +330,7 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
                 const valueClassName = diff === null ? '' : diff >= 0 ? 'pnl-positive' : 'pnl-negative';
                 const realizedClassName =
                   row.realizedProfit > 0 ? 'pnl-positive' : row.realizedProfit < 0 ? 'pnl-negative' : '';
-                const unrealizedPercent = displayUnrealizedPercent(groupedUnrealizedPercent(summary?.unrealizedPnlPercentByAsset, row.symbol));
+                const unrealizedPercent = displayUnrealizedPercent(spotUnrealizedPercent(row.currentValue, row.usdInvested));
 
                 return (
                   <tr key={row.symbol}>
@@ -386,7 +376,7 @@ export function OpenPortfolioSection({ assetSummary, performance, summary, group
               {exchangeRows.map((row) => {
                 const realizedClassName =
                   row.realizedProfitUsd > 0 ? 'pnl-positive' : row.realizedProfitUsd < 0 ? 'pnl-negative' : '';
-                const unrealizedPercent = displayUnrealizedPercent(groupedUnrealizedPercent(summary?.unrealizedPnlPercentByExchange, row.exchangeName));
+                const unrealizedPercent = displayUnrealizedPercent(spotUnrealizedPercent(row.totalValueUsd, row.usdInvested));
                 return (
                   <tr key={row.exchangeName}>
                     <td>{row.exchangeName}</td>

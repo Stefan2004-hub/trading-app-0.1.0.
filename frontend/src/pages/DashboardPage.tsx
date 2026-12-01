@@ -8,7 +8,7 @@ import type { DashboardGroupingMode } from '../types/trading';
 export function DashboardPage(): JSX.Element {
   const dispatch = useAppDispatch();
   const authUserId = useAppSelector((state) => state.auth.user?.userId);
-  const { loading, bootstrapAttempted, error, assetSummary, performance, summary } = useAppSelector((state) => state.trading);
+  const { loading, bootstrapAttempted, error, assetSummary, performance } = useAppSelector((state) => state.trading);
   const [groupingMode, setGroupingMode] = useState<DashboardGroupingMode>('ASSET');
 
   useEffect(() => {
@@ -47,7 +47,7 @@ export function DashboardPage(): JSX.Element {
             </button>
           </div>
         </div>
-        <OpenPortfolioSection assetSummary={assetSummary} performance={performance} summary={summary} groupingMode={groupingMode} />
+        <OpenPortfolioSection assetSummary={assetSummary} performance={performance} groupingMode={groupingMode} />
       </section>
     </main>
   );
