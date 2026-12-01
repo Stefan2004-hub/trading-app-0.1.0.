@@ -37,6 +37,7 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
     private static final Logger log = LoggerFactory.getLogger(HistoricalDataServiceImpl.class);
     private static final int INITIAL_LOOKBACK_DAYS = 60;
     private static final int RESET_LOOKBACK_DAYS = 30;
+    private static final int MAX_PROVIDER_RANGE_DAYS = 90;
     private static final long EXTREME_THROTTLE_DELAY_MS = 60000L;
 
     private final AssetRepository assetRepository;
@@ -241,7 +242,7 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         Set<LocalDate> existingDates = assetHistoricDataRepository.findExistingDayDates(asset.getId(), startDate, syncEndDate);
         List<CoinGeckoClient.CoinGeckoDailyQuote> quotes;
         try {
-            quotes = coinGeckoClient.fetchDailyQuotes(coinId, startDate, syncEndDate);
+            quotes = fetchDailyQuotesInIntradayRanges(coinId, startDate, syncEndDate);
         } catch (ResponseStatusException ex) {
             if (ex.getStatusCode().value() == 429) {
                 throw ex;
@@ -278,6 +279,26 @@ public class HistoricalDataServiceImpl implements HistoricalDataService {
         }
         assetHistoricDataRepository.saveAll(rowsToInsert);
         return new AssetSyncResult(rowsToInsert.size(), existingRowsSkipped, null);
+    }
+
+    private List<CoinGeckoClient.CoinGeckoDailyQuote> fetchDailyQuotesInIntradayRanges(
+        String coinId,
+        LocalDate startDate,
+        LocalDate endDate
+    ) {
+        // CoinGecko falls back to one daily sample at 00:00 UTC for ranges longer than 90 days,
+        // which cannot provide a closing sample. Keep catch-up requests inside the intraday window.
+        List<CoinGeckoClient.CoinGeckoDailyQuote> quotes = new ArrayList<>();
+        LocalDate chunkStartDate = startDate;
+        while (!chunkStartDate.isAfter(endDate)) {
+            LocalDate chunkEndDate = chunkStartDate.plusDays(MAX_PROVIDER_RANGE_DAYS - 1L);
+            if (chunkEndDate.isAfter(endDate)) {
+                chunkEndDate = endDate;
+            }
+            quotes.addAll(coinGeckoClient.fetchDailyQuotes(coinId, chunkStartDate, chunkEndDate));
+            chunkStartDate = chunkEndDate.plusDays(1);
+        }
+        return quotes;
     }
 
     private LocalDate syncCutoffDateUtc() {

@@ -48,6 +48,22 @@ class CoinGeckoClientTest {
         assertEquals(new BigDecimal("220"), quotes.get(1).highPrice());
     }
 
+    @Test
+    void closeComesFromNewestSampleNotResponseOrder() {
+        LocalDate day = LocalDate.of(2026, 11, 30);
+        ArrayNode prices = objectMapper.createArrayNode();
+        addPrice(prices, day, 23, "120");
+        addPrice(prices, day, 20, "100");
+
+        List<CoinGeckoClient.CoinGeckoDailyQuote> quotes = CoinGeckoClient.aggregateDailyQuotes(prices, day, day);
+
+        assertEquals(1, quotes.size());
+        assertTrue(quotes.get(0).complete());
+        assertEquals(new BigDecimal("120"), quotes.get(0).closePrice());
+        assertEquals(new BigDecimal("120"), quotes.get(0).highPrice());
+        assertEquals(new BigDecimal("100"), quotes.get(0).lowPrice());
+    }
+
     private static void addPrice(ArrayNode prices, LocalDate dayDate, int hourUtc, String price) {
         ArrayNode point = prices.addArray();
         point.add(dayDate.atTime(hourUtc, 0).toInstant(ZoneOffset.UTC).toEpochMilli());

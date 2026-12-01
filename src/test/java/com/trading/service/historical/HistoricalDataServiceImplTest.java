@@ -17,9 +17,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -282,6 +284,36 @@ class HistoricalDataServiceImplTest {
     }
 
     @Test
+    void longCatchUpSplitsRequestsToRetainIntradaySampling() {
+        LocalDate syncEndDate = LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        LocalDate latestStoredDate = syncEndDate.minusDays(100);
+        LocalDate startDate = latestStoredDate.plusDays(1);
+        LocalDate firstChunkEndDate = startDate.plusDays(89);
+        LocalDate secondChunkStartDate = firstChunkEndDate.plusDays(1);
+
+        when(assetRepository.findAllByOrderBySymbolAsc()).thenReturn(List.of(btcAsset));
+        when(assetHistoricDataRepository.findLatestDayDateByAssetIdOnOrBefore(btcAsset.getId(), syncEndDate))
+            .thenReturn(latestStoredDate);
+        when(assetHistoricDataRepository.findExistingDayDates(btcAsset.getId(), startDate, syncEndDate))
+            .thenReturn(Set.of());
+        when(coinGeckoClient.fetchDailyQuotes("bitcoin", startDate, firstChunkEndDate))
+            .thenReturn(completeQuotes(startDate, firstChunkEndDate));
+        when(coinGeckoClient.fetchDailyQuotes("bitcoin", secondChunkStartDate, syncEndDate))
+            .thenReturn(completeQuotes(secondChunkStartDate, syncEndDate));
+
+        HistoricalDataSyncResponse response = historicalDataService.syncIncremental(userId, null);
+
+        assertEquals(100, response.rowsInserted());
+        verify(coinGeckoClient).fetchDailyQuotes("bitcoin", startDate, firstChunkEndDate);
+        verify(coinGeckoClient).fetchDailyQuotes("bitcoin", secondChunkStartDate, syncEndDate);
+        ArgumentCaptor<List<AssetHistoricData>> rowsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(assetHistoricDataRepository).saveAll(rowsCaptor.capture());
+        assertEquals(100, rowsCaptor.getValue().size());
+        assertEquals(startDate, rowsCaptor.getValue().get(0).getDayDate());
+        assertEquals(syncEndDate, rowsCaptor.getValue().get(99).getDayDate());
+    }
+
+    @Test
     void syncIncrementalRequestsMissingYesterdayWhenStoredCurrentDayRowExists() {
         LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
         LocalDate syncEndDate = todayUtc.minusDays(1);
@@ -445,5 +477,20 @@ class HistoricalDataServiceImplTest {
         assertEquals("STARTED", response.status());
         assertEquals("Sync Started", response.message());
         verify(historicalSyncAsyncRunner, times(1)).runExtremeSync(any(Runnable.class));
+    }
+
+    private static List<CoinGeckoClient.CoinGeckoDailyQuote> completeQuotes(LocalDate startDate, LocalDate endDate) {
+        List<CoinGeckoClient.CoinGeckoDailyQuote> quotes = new ArrayList<>();
+        LocalDate date = startDate;
+        while (!date.isAfter(endDate)) {
+            quotes.add(new CoinGeckoClient.CoinGeckoDailyQuote(
+                date,
+                new BigDecimal("102"),
+                new BigDecimal("98"),
+                new BigDecimal("100")
+            ));
+            date = date.plusDays(1);
+        }
+        return quotes;
     }
 }

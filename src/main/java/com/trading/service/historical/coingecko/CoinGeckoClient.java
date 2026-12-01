@@ -238,21 +238,22 @@ public class CoinGeckoClient {
         private long lastSampleMillis = Long.MIN_VALUE;
 
         private void accept(BigDecimal price, long timestampMillis) {
-            lastSampleMillis = Math.max(lastSampleMillis, timestampMillis);
             if (open == null) {
                 open = price;
                 high = price;
                 low = price;
+            } else {
+                if (price.compareTo(high) > 0) {
+                    high = price;
+                }
+                if (price.compareTo(low) < 0) {
+                    low = price;
+                }
+            }
+            if (timestampMillis >= lastSampleMillis) {
+                lastSampleMillis = timestampMillis;
                 close = price;
-                return;
             }
-            if (price.compareTo(high) > 0) {
-                high = price;
-            }
-            if (price.compareTo(low) < 0) {
-                low = price;
-            }
-            close = price;
         }
 
         private CoinGeckoDailyQuote toQuote(LocalDate dayDate) {
