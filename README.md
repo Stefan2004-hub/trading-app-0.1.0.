@@ -36,11 +36,11 @@ This repository contains:
 .
 ├── src/
 │   ├── main/java/com/trading        # API controllers, services, domain, security
-│   └── main/resources/db/migration  # Flyway SQL migrations (V1...V14)
+│   └── main/resources/db/migration  # Flyway SQL migrations (V1...V18)
 ├── frontend/                        # React + TypeScript + Vite client app
 ├── Dockerfile                       # Backend container build
 ├── render.yaml                      # Render deployment configuration
-├── ENVIRONMENT_VARIABLES.md         # Backend/frontend environment variable matrix
+├── .env.backend.example             # Backend environment template
 └── pom.xml                          # Backend build and dependencies
 ```
 
@@ -51,34 +51,41 @@ This repository contains:
 - PostgreSQL 14+ (local or remote)
 
 ## Local Development
-### 1) Backend configuration
-Use the provided template:
+### 1) Create a PostgreSQL database
+Create a database and user that match the values you will set for `DB_URL`, `DB_USERNAME`, and `DB_PASSWORD`. The example configuration uses a database named `trading_app` and a user named `trading_user`. Flyway applies the schema migrations when the backend starts.
+
+### 2) Backend configuration
+Copy the provided template:
 
 ```bash
-cp .env.backend.example .env.backend.local
+cp .env.backend.example .env.local
 ```
 
-Then set values in your shell or env loader (at minimum DB credentials and secure JWT values for non-sample usage).
+Edit the root `.env.local` with your database credentials. Replace the sample JWT secret before using the app beyond local development. The backend reads environment variables; copying the file alone does not load it. The root `.env.local` is ignored by Git.
 
-### 2) Frontend configuration
+### 3) Frontend configuration
 ```bash
 cd frontend
 cp .env.example .env.local
+npm ci
 ```
 
 Adjust `VITE_API_BASE_URL` if your backend is not running on `http://localhost:8080`.
 
-### 3) Run backend
-From repository root:
+### 4) Run backend
+Open a new terminal at the repository root. Load the backend environment file into that shell, then start Spring Boot:
 
 ```bash
+set -a
+source .env.local
+set +a
 mvn -q -DskipTests spring-boot:run -Dspring-boot.run.profiles=local
 ```
 
 Default API URL: `http://localhost:8080`
 
-### 4) Run frontend
-From `frontend/`:
+### 5) Run frontend
+In another terminal, from `frontend/`:
 
 ```bash
 npm run dev
@@ -87,13 +94,17 @@ npm run dev
 Default frontend URL: `http://localhost:5173`
 
 ## Environment Variables
-See the complete variable matrix in [`ENVIRONMENT_VARIABLES.md`](./ENVIRONMENT_VARIABLES.md).
+Use [`.env.backend.example`](./.env.backend.example) and [`frontend/.env.example`](./frontend/.env.example) as starting points. Backend defaults and optional settings are defined in [`application.yml`](./src/main/resources/application.yml).
 
-Primary groups:
-- Backend runtime and DB (`APP_NAME`, `SERVER_PORT`, `DB_*`, `FLYWAY_ENABLED`)
-- Security and auth (`JWT_*`, `GOOGLE_CLIENT_*`, `CORS_ALLOWED_ORIGIN`)
-- External providers (`APP_COINGECKO_*`, spot-price provider URLs/timeouts)
-- Frontend runtime (`VITE_API_BASE_URL`, `VITE_GOOGLE_AUTH_START_URL`)
+| Purpose | Variables |
+| --- | --- |
+| Database and server | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `SERVER_PORT`, `FLYWAY_ENABLED` |
+| Authentication | `JWT_SECRET`, `JWT_ACCESS_TOKEN_TTL_MINUTES`, `JWT_REFRESH_TOKEN_TTL_DAYS`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
+| Browser origins and redirects | `CORS_ALLOWED_ORIGIN`, `APP_FRONTEND_BASE_URL` |
+| Market data | `APP_COINGECKO_BASE_URL`, `APP_COINGECKO_API_KEY`, `APP_SPOT_PRICE_*` |
+| Frontend | `VITE_API_BASE_URL`, optional `VITE_GOOGLE_AUTH_START_URL` |
+
+Google sign-in requires valid Google OAuth credentials and a redirect URI registered for the backend's `/login/oauth2/code/google` callback. Email/password sign-in can be used without configuring Google sign-in.
 
 ## API Overview
 Base URL (local): `http://localhost:8080`
@@ -108,11 +119,11 @@ Base URL (local): `http://localhost:8080`
   - `GET /oauth2/google`, `GET /oauth2/callback`
 
 - Transactions (`/api/transactions`)
-  - `GET /`, `POST /buy`, `POST /sell`, `PUT /{transactionId}`, `DELETE /{transactionId}`
+  - `GET /`, `POST /buy`, `POST /sell`, `PUT /{transactionId}`, `PATCH /{transactionId}/net-amount`, `DELETE /{transactionId}`
   - `POST /clean-history` (Excel file response)
 
 - Accumulation Trades (`/api/accumulation-trades`)
-  - `GET /`, `POST /open`, `POST /close`
+  - `GET /`, `GET /grouped-by-asset`, `POST /open`, `POST /close`
 
 - Strategies (`/api/strategies`)
   - Sell: `GET /sell`, `POST /sell`, `DELETE /sell/{id}`
@@ -148,7 +159,7 @@ Base URL (local): `http://localhost:8080`
 ## Database and Migrations
 - Flyway migrations are located in `src/main/resources/db/migration`.
 - The app expects a PostgreSQL datasource (`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`).
-- Default connection in `application.yml` points to `trading_app` with `sslmode=require`.
+- The default JDBC URL in `application.yml` points to `trading_app` with `sslmode=require`. For a local database, set `DB_URL` to a URL suitable for that server (the backend template provides one).
 
 ## Testing and Build Commands
 Backend:
