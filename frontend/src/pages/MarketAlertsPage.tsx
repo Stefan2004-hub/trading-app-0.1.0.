@@ -155,6 +155,7 @@ export function MarketAlertsPage(): JSX.Element {
 
         <section className="history-panel history-panel-prominent">
           <h2>Technical Summary</h2>
+          <p className="field-help">Smoothed %K averages three raw %K readings; %D averages three smoothed %K readings. Alert rules use raw %K.</p>
           {summaryLoading ? <p>Loading technical summary...</p> : null}
           <div className="table-wrap">
             <table>
@@ -162,7 +163,9 @@ export function MarketAlertsPage(): JSX.Element {
                 <tr>
                   <th>Asset</th>
                   <th>RSI</th>
-                  <th>Stoch</th>
+                  <th>Raw %K (14)</th>
+                  <th>Smoothed %K</th>
+                  <th>%D</th>
                   <th>Momentum</th>
                   <th>Last Updated</th>
                 </tr>
@@ -173,13 +176,15 @@ export function MarketAlertsPage(): JSX.Element {
                     <td>{`${item.symbol} - ${item.assetName}`}</td>
                     <td className={indicatorClass(Number(item.currentRsi), 30, 70)}>{formatNumber(item.currentRsi)}</td>
                     <td className={indicatorClass(Number(item.currentStoch), 20, 80)}>{formatNumber(item.currentStoch)}</td>
+                    <td>{item.currentSmoothedStoch == null ? '-' : formatNumber(item.currentSmoothedStoch)}</td>
+                    <td>{item.currentStochD == null ? '-' : formatNumber(item.currentStochD)}</td>
                     <td>{momentumSymbol(item.momentum)}</td>
                     <td>{item.lastUpdatedDate}</td>
                   </tr>
                 ))}
                 {!summaryLoading && summary.length === 0 ? (
                   <tr>
-                    <td colSpan={5}>No technical summary yet. Run Refresh Scan to compute snapshots.</td>
+                    <td colSpan={7}>No technical summary yet. Run Refresh Scan to compute snapshots.</td>
                   </tr>
                 ) : null}
               </tbody>

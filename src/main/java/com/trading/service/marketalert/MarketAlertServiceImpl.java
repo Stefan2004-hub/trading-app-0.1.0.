@@ -132,12 +132,15 @@ public class MarketAlertServiceImpl implements MarketAlertService {
             BigDecimal rsi = rsiSeries.get(rsiSeries.size() - 1);
             BigDecimal previousRsi = rsiSeries.size() > 1 ? rsiSeries.get(rsiSeries.size() - 2) : null;
             BigDecimal stochastic = calculateStochastic(FIXED_WINDOW_DAYS, lastWindow);
+            StochasticAverages averages = calculateStochasticAverages(rows, stochastic);
             LocalDate triggerDate = rows.get(rows.size() - 1).getDayDate();
             snapshots.add(new MarketSnapshotDTO(
                 asset.getName(),
                 asset.getSymbol(),
                 scale4(rsi),
                 scale4(stochastic),
+                averages.smoothedK() == null ? null : scale4(averages.smoothedK()),
+                averages.d() == null ? null : scale4(averages.d()),
                 triggerDate,
                 resolveMomentum(rsi, previousRsi)
             ));
@@ -296,6 +299,39 @@ public class MarketAlertServiceImpl implements MarketAlertService {
         return currentClose.subtract(lowestLow, MC)
             .divide(denominator, MC)
             .multiply(HUNDRED, MC);
+    }
+
+    private static StochasticAverages calculateStochasticAverages(List<AssetHistoricData> rows, BigDecimal currentRawK) {
+        int count = rows.size();
+        if (count < FIXED_WINDOW_DAYS + 2) {
+            return new StochasticAverages(null, null);
+        }
+
+        List<BigDecimal> rawReadings = new ArrayList<>();
+        for (int end = Math.max(FIXED_WINDOW_DAYS, count - 4); end < count; end++) {
+            rawReadings.add(calculateStochastic(FIXED_WINDOW_DAYS, rows.subList(end - FIXED_WINDOW_DAYS, end)));
+        }
+        rawReadings.add(currentRawK);
+
+        int last = rawReadings.size();
+        BigDecimal smoothedK = averageThree(rawReadings.get(last - 3), rawReadings.get(last - 2), rawReadings.get(last - 1));
+        if (count < FIXED_WINDOW_DAYS + 4) {
+            return new StochasticAverages(smoothedK, null);
+        }
+
+        BigDecimal d = averageThree(
+            averageThree(rawReadings.get(last - 5), rawReadings.get(last - 4), rawReadings.get(last - 3)),
+            averageThree(rawReadings.get(last - 4), rawReadings.get(last - 3), rawReadings.get(last - 2)),
+            smoothedK
+        );
+        return new StochasticAverages(smoothedK, d);
+    }
+
+    private static BigDecimal averageThree(BigDecimal first, BigDecimal second, BigDecimal third) {
+        return first.add(second, MC).add(third, MC).divide(BigDecimal.valueOf(3), MC);
+    }
+
+    private record StochasticAverages(BigDecimal smoothedK, BigDecimal d) {
     }
 
     static List<BigDecimal> calculateWilderRsiSeries(int period, List<AssetHistoricData> rows) {
