@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -74,6 +75,270 @@ class RepositoryPostgresIntegrationTest {
                 throw new RuntimeException("Failed to start embedded Postgres", exception);
             }
         }
+    }
+
+    @Test
+    void portfolioClearsBothRoundingResidueSignsAndKeepsRealizedPnl() {
+        User user = persistUser("portfolio-residue");
+        Asset link = persistAsset("LINK", "Chainlink Residue");
+        Asset zec = persistAsset("ZEC", "Zcash Residue");
+        Exchange coinbase = persistExchange("Coinbase Residue", "CBR");
+        Exchange gateio = persistExchange("Gateio Residue", "GTR");
+
+        persistTransaction(user, link, coinbase, TransactionType.BUY,
+            "1", "1", "10", "10.000000000000000789", "2026-01-02T10:00:00Z");
+        persistPortfolioSell(user, link, coinbase,
+            "0.999999999999999917", "0.999999999999999917", "7.1538", "7.1538",
+            "-2.8462", "2026-01-03T10:00:00Z");
+        persistTransaction(user, zec, gateio, TransactionType.BUY,
+            "1", "1", "10", "10", "2026-01-02T10:00:00Z");
+        persistPortfolioSell(user, zec, gateio,
+            "1.000000000000000001", "1.000000000000000001", "11.2965", "11.2965",
+            "1.296499999999999530", "2026-01-03T10:00:00Z");
+
+        assertRawPortfolioResidual(user, link, coinbase,
+            "0.000000000000000083", "0.000000000000000789");
+        assertRawPortfolioResidual(user, zec, gateio,
+            "-0.000000000000000001", "-0.000000000000000470");
+
+        var performance = transactionRepository.findPortfolioPerformanceByUserId(user.getId());
+        assertEquals(2, performance.size());
+        for (var row : performance) {
+            assertEquals(0, row.getCurrentBalance().compareTo(BigDecimal.ZERO));
+            assertEquals(0, row.getTotalInvestedUsd().compareTo(BigDecimal.ZERO));
+            assertEquals(0, row.getAvgBuyPrice().compareTo(BigDecimal.ZERO));
+        }
+
+        var summaries = transactionRepository.findAssetSummariesByUserId(user.getId());
+        assertEquals(2, summaries.size());
+        assertEquals(0, summaries.get(0).getNetQuantity().compareTo(BigDecimal.ZERO));
+        assertEquals(0, summaries.get(0).getTotalInvested().compareTo(BigDecimal.ZERO));
+        assertEquals(0, summaries.get(0).getTotalRealizedProfit().compareTo(new BigDecimal("-2.8462")));
+        assertEquals(0, summaries.get(1).getNetQuantity().compareTo(BigDecimal.ZERO));
+        assertEquals(0, summaries.get(1).getTotalInvested().compareTo(BigDecimal.ZERO));
+        assertEquals(0, summaries.get(1).getTotalRealizedProfit().compareTo(new BigDecimal("1.296499999999999530")));
+    }
+
+    @Test
+    void portfolioKeepsAssetFeePartialHoldingAndResetsBeforeReentry() {
+        User user = persistUser("portfolio-partial");
+        Asset partial = persistAsset("PART", "Partial Asset");
+        Asset reentry = persistAsset("RENT", "Reentry Asset");
+        Exchange exchange = persistExchange("Portfolio Exchange", "PFX");
+
+        persistTransaction(user, partial, exchange, TransactionType.BUY,
+            "1", "1", "100", "100", "2026-01-02T10:00:00Z");
+        Transaction assetFeeSell = persistPortfolioSell(user, partial, exchange,
+            "0.4", "0.39", "150", "60", "20", "2026-01-03T10:00:00Z");
+        assetFeeSell.setFeeAmount(new BigDecimal("0.01"));
+        assetFeeSell.setFeeCurrency("PART");
+        entityManager.flush();
+
+        persistTransaction(user, reentry, exchange, TransactionType.BUY,
+            "1", "1", "10", "10", "2026-01-02T10:00:00Z");
+        persistPortfolioSell(user, reentry, exchange,
+            "0.999999999999999917", "0.999999999999999917", "12", "12", "2",
+            "2026-01-03T10:00:00Z");
+        persistTransaction(user, reentry, exchange, TransactionType.BUY,
+            "0.25", "0.25", "20", "5", "2026-01-04T10:00:00Z");
+
+        var performance = transactionRepository.findPortfolioPerformanceByUserId(user.getId());
+        var partialRow = performance.stream().filter(row -> row.getSymbol().equals("PART")).findFirst().orElseThrow();
+        var reentryRow = performance.stream().filter(row -> row.getSymbol().equals("RENT")).findFirst().orElseThrow();
+        assertEquals(0, partialRow.getCurrentBalance().compareTo(new BigDecimal("0.6")));
+        assertEquals(0, partialRow.getTotalInvestedUsd().compareTo(new BigDecimal("60")));
+        assertEquals(0, reentryRow.getCurrentBalance().compareTo(new BigDecimal("0.25")));
+        assertEquals(0, reentryRow.getTotalInvestedUsd().compareTo(new BigDecimal("5")));
+
+        var summaries = transactionRepository.findAssetSummariesByUserId(user.getId());
+        assertEquals(2, summaries.size());
+        assertEquals(0, summaries.get(0).getNetQuantity().compareTo(new BigDecimal("0.6")));
+        assertEquals(0, summaries.get(1).getNetQuantity().compareTo(new BigDecimal("0.25")));
+    }
+
+    @Test
+    void portfolioClosesOnlyTheExitedExchangeForAnAsset() {
+        User user = persistUser("portfolio-exchanges");
+        Asset asset = persistAsset("PAIR", "Paired Asset");
+        Exchange first = persistExchange("Pair First", "PFI");
+        Exchange second = persistExchange("Pair Second", "PSE");
+
+        persistTransaction(user, asset, first, TransactionType.BUY,
+            "1", "1", "10", "10", "2026-01-02T10:00:00Z");
+        persistPortfolioSell(user, asset, first,
+            "0.999999999999999917", "0.999999999999999917", "12", "12", "2",
+            "2026-01-03T10:00:00Z");
+        persistTransaction(user, asset, second, TransactionType.BUY,
+            "0.4", "0.4", "20", "8", "2026-01-04T10:00:00Z");
+
+        var performance = transactionRepository.findPortfolioPerformanceByUserId(user.getId());
+        var exited = performance.stream().filter(row -> row.getExchange().equals("Pair First")).findFirst().orElseThrow();
+        var active = performance.stream().filter(row -> row.getExchange().equals("Pair Second")).findFirst().orElseThrow();
+        assertEquals(0, exited.getCurrentBalance().compareTo(BigDecimal.ZERO));
+        assertEquals(0, exited.getTotalInvestedUsd().compareTo(BigDecimal.ZERO));
+        assertEquals(0, active.getCurrentBalance().compareTo(new BigDecimal("0.4")));
+        assertEquals(0, active.getTotalInvestedUsd().compareTo(new BigDecimal("8")));
+
+        var summary = transactionRepository.findAssetSummariesByUserId(user.getId()).get(0);
+        assertEquals(0, summary.getNetQuantity().compareTo(new BigDecimal("0.4")));
+        assertEquals(0, summary.getTotalInvested().compareTo(new BigDecimal("8")));
+        assertEquals(0, summary.getTotalRealizedProfit().compareTo(new BigDecimal("2")));
+    }
+
+    @Test
+    void portfolioPreservesAssetWideBasisWhenFirstExchangeCloses() {
+        User user = persistUser("portfolio-shared-basis");
+        Asset asset = persistAsset("SHRD", "Shared Basis Asset");
+        Exchange first = persistExchange("Shared First", "SHF");
+        Exchange second = persistExchange("Shared Second", "SHS");
+
+        persistTransaction(user, asset, first, TransactionType.BUY,
+            "1", "1", "100", "100", "2026-01-02T10:00:00Z");
+        persistTransaction(user, asset, second, TransactionType.BUY,
+            "1", "1", "300", "300", "2026-01-03T10:00:00Z");
+        persistPortfolioSell(user, asset, first,
+            "1", "1", "150", "150", "-50", "2026-01-04T10:00:00Z");
+
+        var performance = transactionRepository.findPortfolioPerformanceByUserId(user.getId());
+        var closed = performance.stream().filter(row -> row.getExchange().equals("Shared First")).findFirst().orElseThrow();
+        var active = performance.stream().filter(row -> row.getExchange().equals("Shared Second")).findFirst().orElseThrow();
+        assertEquals(0, closed.getCurrentBalance().compareTo(BigDecimal.ZERO));
+        assertEquals(0, closed.getTotalInvestedUsd().compareTo(BigDecimal.ZERO));
+        assertEquals(0, active.getCurrentBalance().compareTo(BigDecimal.ONE));
+        assertEquals(0, active.getTotalInvestedUsd().compareTo(new BigDecimal("200")));
+        assertEquals(0, active.getAvgBuyPrice().compareTo(new BigDecimal("200")));
+
+        var summary = transactionRepository.findAssetSummariesByUserId(user.getId()).get(0);
+        assertEquals(0, summary.getNetQuantity().compareTo(BigDecimal.ONE));
+        assertEquals(0, summary.getTotalInvested().compareTo(new BigDecimal("200")));
+        assertEquals(0, summary.getTotalRealizedProfit().compareTo(new BigDecimal("-50")));
+    }
+
+    @Test
+    void portfolioAllocatesAssetBasisByActiveExchangeQuantity() {
+        User user = persistUser("portfolio-allocated-basis");
+        Asset asset = persistAsset("ALOC", "Allocated Basis Asset");
+        Exchange first = persistExchange("Allocated First", "ALF");
+        Exchange second = persistExchange("Allocated Second", "ALS");
+
+        persistTransaction(user, asset, first, TransactionType.BUY,
+            "1", "1", "100", "100", "2026-01-02T10:00:00Z");
+        persistTransaction(user, asset, second, TransactionType.BUY,
+            "1", "1", "300", "300", "2026-01-03T10:00:00Z");
+        persistPortfolioSell(user, asset, first,
+            "0.5", "0.5", "150", "75", "-25", "2026-01-04T10:00:00Z");
+
+        var performance = transactionRepository.findPortfolioPerformanceByUserId(user.getId());
+        var firstRow = performance.stream().filter(row -> row.getExchange().equals("Allocated First")).findFirst().orElseThrow();
+        var secondRow = performance.stream().filter(row -> row.getExchange().equals("Allocated Second")).findFirst().orElseThrow();
+        assertEquals(0, firstRow.getCurrentBalance().compareTo(new BigDecimal("0.5")));
+        assertEquals(0, firstRow.getTotalInvestedUsd().compareTo(new BigDecimal("100")));
+        assertEquals(0, secondRow.getCurrentBalance().compareTo(BigDecimal.ONE));
+        assertEquals(0, secondRow.getTotalInvestedUsd().compareTo(new BigDecimal("200")));
+
+        var summary = transactionRepository.findAssetSummariesByUserId(user.getId()).get(0);
+        assertEquals(0, summary.getNetQuantity().compareTo(new BigDecimal("1.5")));
+        assertEquals(0, summary.getTotalInvested().compareTo(new BigDecimal("300")));
+        assertEquals(0, summary.getTotalRealizedProfit().compareTo(new BigDecimal("-25")));
+    }
+
+    @Test
+    void portfolioDoesNotInflatePositiveExchangeBasisWithNegativeExchangeBalance() {
+        User user = persistUser("portfolio-mixed-sign");
+        Asset asset = persistAsset("MIXD", "Mixed Sign Asset");
+        Exchange seller = persistExchange("Mixed Seller", "MXS");
+        Exchange holder = persistExchange("Mixed Holder", "MXH");
+
+        persistTransaction(user, asset, holder, TransactionType.BUY,
+            "2", "2", "100", "200", "2026-01-02T10:00:00Z");
+        persistPortfolioSell(user, asset, seller,
+            "1", "1", "150", "150", "50", "2026-01-03T10:00:00Z");
+
+        var performance = transactionRepository.findPortfolioPerformanceByUserId(user.getId());
+        assertEquals(2, performance.size());
+        var sellerRow = performance.stream().filter(row -> row.getExchange().equals("Mixed Seller")).findFirst().orElseThrow();
+        var holderRow = performance.stream().filter(row -> row.getExchange().equals("Mixed Holder")).findFirst().orElseThrow();
+        assertEquals(0, sellerRow.getCurrentBalance().compareTo(new BigDecimal("-1")));
+        assertEquals(0, sellerRow.getTotalInvestedUsd().compareTo(BigDecimal.ZERO));
+        assertEquals(0, holderRow.getCurrentBalance().compareTo(new BigDecimal("2")));
+        assertEquals(0, holderRow.getTotalInvestedUsd().compareTo(new BigDecimal("100")));
+
+        var summary = transactionRepository.findAssetSummariesByUserId(user.getId()).get(0);
+        assertEquals(0, summary.getNetQuantity().compareTo(BigDecimal.ONE));
+        assertEquals(0, summary.getTotalInvested().compareTo(new BigDecimal("100")));
+        assertEquals(0, summary.getTotalRealizedProfit().compareTo(new BigDecimal("50")));
+    }
+
+    @Test
+    void portfolioDistributesBasisAcrossPositiveExchangesDespiteNegativeBalance() {
+        User user = persistUser("portfolio-three-exchanges");
+        Asset asset = persistAsset("THRE", "Three Exchange Asset");
+        Exchange seller = persistExchange("Three Seller", "THS");
+        Exchange first = persistExchange("Three First", "THF");
+        Exchange second = persistExchange("Three Second", "THT");
+
+        persistTransaction(user, asset, first, TransactionType.BUY,
+            "2", "2", "100", "200", "2026-01-02T10:00:00Z");
+        persistTransaction(user, asset, second, TransactionType.BUY,
+            "1", "1", "100", "100", "2026-01-03T10:00:00Z");
+        persistPortfolioSell(user, asset, seller,
+            "1", "1", "150", "150", "50", "2026-01-04T10:00:00Z");
+
+        var performance = transactionRepository.findPortfolioPerformanceByUserId(user.getId());
+        assertEquals(3, performance.size());
+        var sellerRow = performance.stream().filter(row -> row.getExchange().equals("Three Seller")).findFirst().orElseThrow();
+        var firstRow = performance.stream().filter(row -> row.getExchange().equals("Three First")).findFirst().orElseThrow();
+        var secondRow = performance.stream().filter(row -> row.getExchange().equals("Three Second")).findFirst().orElseThrow();
+        assertEquals(0, sellerRow.getCurrentBalance().compareTo(new BigDecimal("-1")));
+        assertEquals(0, sellerRow.getTotalInvestedUsd().compareTo(BigDecimal.ZERO));
+        assertEquals(0, firstRow.getCurrentBalance().compareTo(new BigDecimal("2")));
+        assertEquals(0, secondRow.getCurrentBalance().compareTo(BigDecimal.ONE));
+        BigDecimal pooledBasis = new BigDecimal("200");
+        BigDecimal allocatedBasis = firstRow.getTotalInvestedUsd().add(secondRow.getTotalInvestedUsd());
+        assertTrue(allocatedBasis.subtract(pooledBasis).abs().compareTo(new BigDecimal("0.000000000000000001")) <= 0);
+        assertTrue(firstRow.getTotalInvestedUsd().subtract(secondRow.getTotalInvestedUsd().multiply(new BigDecimal("2")))
+            .abs().compareTo(new BigDecimal("0.000000000000000001")) <= 0);
+
+        var summary = transactionRepository.findAssetSummariesByUserId(user.getId()).get(0);
+        assertEquals(0, summary.getNetQuantity().compareTo(new BigDecimal("2")));
+        assertTrue(summary.getTotalInvested().subtract(pooledBasis).abs()
+            .compareTo(new BigDecimal("0.000000000000000001")) <= 0);
+        assertEquals(0, summary.getTotalRealizedProfit().compareTo(new BigDecimal("50")));
+    }
+
+    @Test
+    void portfolioReportsZeroBasisWhenNoExchangeHasPositiveBalance() {
+        User user = persistUser("portfolio-no-positive-balance");
+        Asset asset = persistAsset("NONE", "No Positive Balance Asset");
+        Exchange seller = persistExchange("Only Seller", "OLS");
+
+        persistPortfolioSell(user, asset, seller,
+            "1", "1", "150", "150", "50", "2026-01-03T10:00:00Z");
+
+        var row = transactionRepository.findPortfolioPerformanceByUserId(user.getId()).get(0);
+        assertEquals(0, row.getCurrentBalance().compareTo(new BigDecimal("-1")));
+        assertEquals(0, row.getTotalInvestedUsd().compareTo(BigDecimal.ZERO));
+        assertEquals(0, row.getAvgBuyPrice().compareTo(BigDecimal.ZERO));
+    }
+
+    @Test
+    void tinyPartialSaleKeepsRemainingQuantityAndBasis() {
+        User user = persistUser("portfolio-tiny-partial");
+        Asset asset = persistAsset("TINY", "Tiny Partial Asset");
+        Exchange exchange = persistExchange("Tiny Exchange", "TNE");
+
+        persistTransaction(user, asset, exchange, TransactionType.BUY,
+            "0.000000000001", "0.000000000001", "100000000000", "0.1", "2026-01-02T10:00:00Z");
+        persistPortfolioSell(user, asset, exchange,
+            "0.0000000000001", "0.0000000000001", "200000000000", "0.02", "0.01",
+            "2026-01-03T10:00:00Z");
+
+        var row = transactionRepository.findPortfolioPerformanceByUserId(user.getId()).get(0);
+        assertEquals(0, row.getCurrentBalance().compareTo(new BigDecimal("0.0000000000009")));
+        assertEquals(0, row.getTotalInvestedUsd().compareTo(new BigDecimal("0.09")));
+        var summary = transactionRepository.findAssetSummariesByUserId(user.getId()).get(0);
+        assertEquals(0, summary.getNetQuantity().compareTo(new BigDecimal("0.0000000000009")));
+        assertEquals(0, summary.getTotalInvested().compareTo(new BigDecimal("0.09")));
     }
 
     @Test
@@ -411,6 +676,47 @@ class RepositoryPostgresIntegrationTest {
         transaction.setTotalSpentUsd(new BigDecimal(totalSpentUsd));
         transaction.setTransactionDate(OffsetDateTime.parse(transactionDate));
         return entityManager.persistAndFlush(transaction);
+    }
+
+    private Transaction persistPortfolioSell(
+        User user,
+        Asset asset,
+        Exchange exchange,
+        String grossAmount,
+        String netAmount,
+        String unitPriceUsd,
+        String totalSpentUsd,
+        String realizedPnl,
+        String transactionDate
+    ) {
+        Transaction sell = persistTransaction(user, asset, exchange, TransactionType.SELL,
+            grossAmount, netAmount, unitPriceUsd, totalSpentUsd, transactionDate);
+        sell.setRealizedPnl(new BigDecimal(realizedPnl));
+        entityManager.flush();
+        return sell;
+    }
+
+    private void assertRawPortfolioResidual(
+        User user,
+        Asset asset,
+        Exchange exchange,
+        String quantity,
+        String costBasis
+    ) {
+        Object[] raw = (Object[]) entityManager.getEntityManager().createNativeQuery("""
+            SELECT
+                SUM(CASE WHEN transaction_type = 'BUY' THEN net_amount ELSE -gross_amount END)::text,
+                SUM(CASE WHEN transaction_type = 'BUY' THEN total_spent_usd
+                         ELSE -(total_spent_usd - COALESCE(realized_pnl, 0)) END)::text
+            FROM transactions
+            WHERE user_id = :userId AND asset_id = :assetId AND exchange_id = :exchangeId
+            """)
+            .setParameter("userId", user.getId())
+            .setParameter("assetId", asset.getId())
+            .setParameter("exchangeId", exchange.getId())
+            .getSingleResult();
+        assertEquals(quantity, raw[0]);
+        assertEquals(costBasis, raw[1]);
     }
 
     private AccumulationTrade persistAccumulationTrade(

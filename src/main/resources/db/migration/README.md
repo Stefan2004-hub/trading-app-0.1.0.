@@ -41,3 +41,7 @@ This folder stores ordered Flyway SQL migrations.
 - `V13__create_market_alerts.sql`
   - Add persistent market alert history table for RSI/Stochastic scanner
   - Enforce duplicate prevention per `(user, asset, alert type, strategy, trigger date)`
+
+- `V16__normalize_portfolio_full_exits.sql`
+  - Replay portfolio balances per user, asset, and exchange using SELL gross quantity
+  - Clear quantity and cost basis on confirmed full exits within the matching tolerance

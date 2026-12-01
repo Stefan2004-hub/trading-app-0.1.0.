@@ -804,6 +804,12 @@ p {
   margin-bottom: 1rem;
 }
 
+.portfolio-metric-explanation {
+  margin: 0 0 1rem;
+  color: #475569;
+  font-size: 0.85rem;
+}
+
 .dashboard-debug-footer {
   margin-top: 0.8rem;
   display: flex;

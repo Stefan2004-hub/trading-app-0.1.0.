@@ -1,17 +1,44 @@
 import { useMemo } from 'react';
 import { useAssetSpotPrices } from '../hooks/useAssetSpotPrices';
 import type { AssetPriceState } from '../hooks/useAssetSpotPrices';
-import type { AssetSummary, DashboardGroupingMode, PortfolioAssetPerformance } from '../types/trading';
+import type { AssetSummary, DashboardGroupingMode, PortfolioAssetPerformance, PortfolioSummary } from '../types/trading';
 import { formatNumber, formatUsd } from '../utils/format';
 
 interface OpenPortfolioSectionProps {
   assetSummary: AssetSummary[];
   performance: PortfolioAssetPerformance[];
+  summary: PortfolioSummary | null;
   groupingMode: DashboardGroupingMode;
 }
 
 function formatPercent(value: number): string {
   return `${formatNumber(value.toFixed(2))}%`;
+}
+
+type WinLossValue = number | string | null | undefined;
+
+function displayWinLoss(value: WinLossValue): { text: string; className: string } {
+  if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
+    return { text: '---', className: '' };
+  }
+  if (typeof value === 'string' && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim())) {
+    return { text: '---', className: '' };
+  }
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) {
+    return { text: '---', className: '' };
+  }
+  return {
+    text: `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(numeric)}%`,
+    className: numeric > 0 ? 'pnl-positive' : numeric < 0 ? 'pnl-negative' : ''
+  };
+}
+
+function groupedWinLoss(
+  values: Record<string, number | string | null> | null | undefined,
+  key: string
+): WinLossValue {
+  return values && Object.prototype.hasOwnProperty.call(values, key) ? values[key] : undefined;
 }
 
 interface BasePerformanceRow {
@@ -42,7 +69,7 @@ interface ExchangeViewRow {
   portfolioPercent: number | null;
 }
 
-export function OpenPortfolioSection({ assetSummary, performance, groupingMode }: OpenPortfolioSectionProps): JSX.Element {
+export function OpenPortfolioSection({ assetSummary, performance, summary, groupingMode }: OpenPortfolioSectionProps): JSX.Element {
   const assetNameBySymbol = useMemo(() => {
     const map = new Map<string, string>();
     for (const row of assetSummary) {
@@ -259,6 +286,7 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
       : globalMarketValue >= totalInvested
         ? 'pnl-positive'
         : 'pnl-negative';
+  const portfolioWinLoss = displayWinLoss(summary?.totalPnlPercent);
 
   return (
     <section className="history-panel history-panel-prominent">
@@ -282,7 +310,14 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
           <h3>Active Exchanges</h3>
           <p>{activeExchangeCount}</p>
         </div>
+        <div className="metric-card" aria-describedby="win-loss-explanation">
+          <h3>Win/Loss %</h3>
+          <p className={portfolioWinLoss.className}>{portfolioWinLoss.text}</p>
+        </div>
       </div>
+      <p id="win-loss-explanation" className="portfolio-metric-explanation">
+        Win/Loss % uses the latest recorded transaction price, or the average buy price when no transaction price is available. The market value shown uses spot prices.
+      </p>
 
       {groupingMode === 'ASSET' && assetRows.length === 0 ? <p>No portfolio history yet.</p> : null}
       {groupingMode === 'EXCHANGE' && exchangeRows.length === 0 ? <p>No open positions by exchange yet.</p> : null}
@@ -298,6 +333,7 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
                 <th>Current Price</th>
                 <th>Current Value</th>
                 <th>Realized Profit</th>
+                <th>Win/Loss %</th>
               </tr>
             </thead>
             <tbody>
@@ -309,6 +345,7 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
                 const valueClassName = diff === null ? '' : diff >= 0 ? 'pnl-positive' : 'pnl-negative';
                 const realizedClassName =
                   row.realizedProfit > 0 ? 'pnl-positive' : row.realizedProfit < 0 ? 'pnl-negative' : '';
+                const winLoss = displayWinLoss(groupedWinLoss(summary?.totalPnlPercentByAsset, row.symbol));
 
                 return (
                   <tr key={row.symbol}>
@@ -328,6 +365,7 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
                       {row.currentValue === null ? '---' : formatUsd(String(row.currentValue))}
                     </td>
                     <td className={realizedClassName}>{formatUsd(String(row.realizedProfit))}</td>
+                    <td className={winLoss.className}>{winLoss.text}</td>
                   </tr>
                 );
               })}
@@ -347,6 +385,7 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
                 <th>Unrealized P/L %</th>
                 <th>Percentage of Portfolio</th>
                 <th>Realized Profit</th>
+                <th>Win/Loss %</th>
               </tr>
             </thead>
             <tbody>
@@ -361,6 +400,9 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
                         : '';
                 const realizedClassName =
                   row.realizedProfitUsd > 0 ? 'pnl-positive' : row.realizedProfitUsd < 0 ? 'pnl-negative' : '';
+                const winLoss = displayWinLoss(
+                  row.totalValueUsd === null ? null : groupedWinLoss(summary?.totalPnlPercentByExchange, row.exchangeName)
+                );
                 return (
                   <tr key={row.exchangeName}>
                     <td>{row.exchangeName}</td>
@@ -371,6 +413,7 @@ export function OpenPortfolioSection({ assetSummary, performance, groupingMode }
                     </td>
                     <td>{row.portfolioPercent === null ? '---' : formatPercent(row.portfolioPercent)}</td>
                     <td className={realizedClassName}>{formatUsd(String(row.realizedProfitUsd))}</td>
+                    <td className={winLoss.className}>{winLoss.text}</td>
                   </tr>
                 );
               })}

@@ -64,6 +64,7 @@ public class TransactionServiceImpl implements TransactionService {
     private static final int FEE_PERCENTAGE_SCALE = 6;
     private static final int COST_SCALE = 18;
     private static final BigDecimal MATCH_EPSILON = new BigDecimal("0.000000000001");
+    private static final BigDecimal MATCH_RELATIVE_EPSILON = new BigDecimal("0.000001");
     private static final DateTimeFormatter FILE_TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
     private static final Comparator<MatchedPairGroup> MATCHED_PAIR_GROUP_COMPARATOR = (left, right) -> {
         OffsetDateTime leftDate = left.latestDate();
@@ -757,12 +758,18 @@ public class TransactionServiceImpl implements TransactionService {
         BigDecimal runningCostBasisUsd = ZERO;
 
         for (Transaction tx : history) {
+            // Asset-denominated sell fee percentages are derived from the stored fee amount.
+            // Replaying them as an input percentage would incorrectly require a USD fee.
+            BigDecimal feePercentage = tx.getTransactionType() == TransactionType.SELL
+                && tx.getAsset().getSymbol().equalsIgnoreCase(tx.getFeeCurrency())
+                ? null
+                : tx.getFeePercentage();
             FeeState feeState = resolveFeeState(
                 tx.getGrossAmount(),
                 tx.getUnitPriceUsd(),
                 tx.getAsset().getSymbol(),
                 tx.getFeeAmount(),
-                tx.getFeePercentage(),
+                feePercentage,
                 tx.getFeeCurrency(),
                 tx.getTransactionType() == TransactionType.SELL
             );
@@ -797,19 +804,19 @@ public class TransactionServiceImpl implements TransactionService {
                 tx.setTotalSpentUsd(sellAmounts.totalUsd());
 
                 BigDecimal soldCostBasisUsd;
-                if (runningQuantity.compareTo(tx.getGrossAmount()) == 0) {
+                if (isRoundedFullExit(runningQuantity, tx.getGrossAmount())) {
                     soldCostBasisUsd = runningCostBasisUsd;
                     runningCostBasisUsd = ZERO;
+                    runningQuantity = ZERO;
                 } else {
                     BigDecimal averageCostPerUnit = runningQuantity.compareTo(ZERO) == 0
                         ? ZERO
                         : runningCostBasisUsd.divide(runningQuantity, COST_SCALE, RoundingMode.HALF_UP);
                     soldCostBasisUsd = averageCostPerUnit.multiply(tx.getGrossAmount());
                     runningCostBasisUsd = runningCostBasisUsd.subtract(soldCostBasisUsd);
+                    runningQuantity = runningQuantity.subtract(tx.getGrossAmount());
                 }
                 tx.setRealizedPnl(tx.getTotalSpentUsd().subtract(soldCostBasisUsd));
-
-                runningQuantity = runningQuantity.subtract(tx.getGrossAmount());
             }
         }
 
@@ -1081,7 +1088,7 @@ public class TransactionServiceImpl implements TransactionService {
                 for (int i = 0; i < candidates.size(); i++) {
                     Transaction candidate = candidates.get(i);
                     BigDecimal difference = candidate.getNetAmount().subtract(tx.getGrossAmount()).abs();
-                    if (difference.compareTo(MATCH_EPSILON) > 0) {
+                    if (!isRoundedFullExit(candidate.getNetAmount(), tx.getGrossAmount())) {
                         continue;
                     }
                     if (bestDifference == null || difference.compareTo(bestDifference) < 0) {
@@ -1105,6 +1112,15 @@ public class TransactionServiceImpl implements TransactionService {
         }
 
         return matchedPairsByTransactionId;
+    }
+
+    private static boolean isRoundedFullExit(BigDecimal quantity, BigDecimal soldQuantity) {
+        if (quantity == null || soldQuantity == null || quantity.compareTo(ZERO) <= 0) {
+            return false;
+        }
+        BigDecimal difference = quantity.subtract(soldQuantity).abs();
+        return difference.compareTo(MATCH_EPSILON) <= 0
+            && difference.compareTo(quantity.multiply(MATCH_RELATIVE_EPSILON)) <= 0;
     }
 
     private static boolean isOlderThan(Transaction left, Transaction right) {

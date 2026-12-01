@@ -14,9 +14,12 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -58,6 +61,9 @@ public class PortfolioServiceImpl implements PortfolioService {
             totalUnrealizedPercent,
             totalRealized,
             totalPnl,
+            percentage(totalPnl, totalInvested),
+            groupedPercentages(performance, row -> row.symbol().toUpperCase(Locale.ROOT)),
+            groupedPercentages(performance, row -> exchangeLabel(row.exchange())),
             performance
         );
     }
@@ -126,8 +132,29 @@ public class PortfolioServiceImpl implements PortfolioService {
             unrealizedPnl,
             unrealizedPnlPercent,
             realizedPnl,
-            totalPnl
+            totalPnl,
+            percentage(totalPnl, totalInvested)
         );
+    }
+
+    private static Map<String, BigDecimal> groupedPercentages(
+        List<PortfolioAssetPerformanceResponse> performance,
+        Function<PortfolioAssetPerformanceResponse, String> groupKey
+    ) {
+        Map<String, BigDecimal[]> totals = new LinkedHashMap<>();
+        for (PortfolioAssetPerformanceResponse row : performance) {
+            BigDecimal[] amounts = totals.computeIfAbsent(groupKey.apply(row), ignored -> new BigDecimal[] { ZERO, ZERO });
+            amounts[0] = amounts[0].add(row.totalPnlUsd());
+            amounts[1] = amounts[1].add(row.totalInvestedUsd());
+        }
+
+        Map<String, BigDecimal> percentages = new LinkedHashMap<>();
+        totals.forEach((key, amounts) -> percentages.put(key, percentage(amounts[0], amounts[1])));
+        return percentages;
+    }
+
+    private static String exchangeLabel(String exchange) {
+        return exchange == null || exchange.isBlank() ? "Unknown Exchange" : exchange.trim();
     }
 
     private static BigDecimal nullSafe(BigDecimal value) {
